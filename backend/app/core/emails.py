@@ -10,6 +10,20 @@ _BOARD_DOMAINS = ("seek.co.nz", "seek.com", "seek.com.au", "linkedin.com", "inde
                   "indeed.co.nz", "trademe.co.nz", "glassdoor.com", "glassdoor.co.nz")
 
 
+# Template addresses copied from website themes and forms, never a real inbox.
+_PLACEHOLDER_LOCALS = {
+    "name", "yourname", "your.name", "your-name", "youremail", "your.email", "email",
+    "firstname.lastname", "first.last", "firstname", "user", "username", "someone",
+}
+_PLACEHOLDER_DOMAINS = ("yourdomain.com", "yourcompany.com", "domain.com", "mysite.com",
+                        "yoursite.com", "website.com")
+
+
+def is_placeholder_email(address: str) -> bool:
+    local, _, domain = (address or "").casefold().rpartition("@")
+    return local in _PLACEHOLDER_LOCALS or domain in _PLACEHOLDER_DOMAINS
+
+
 def is_valid_email(address: str) -> bool:
     return bool(address) and len(address) <= 254 and bool(_VALID.fullmatch(address))
 
@@ -28,6 +42,7 @@ def find_emails(text: str) -> list[str]:
             is_valid_email(address)
             and not _NO_REPLY.match(address)
             and not _is_board(address)
+            and not is_placeholder_email(address)
             and address not in found
         ):
             found.append(address)

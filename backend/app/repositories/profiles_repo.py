@@ -186,6 +186,13 @@ def saved_regions(conn: psycopg.Connection, profile_id: UUID) -> list[str]:
     return list(row["regions"]) if row else []
 
 
+def saved_threshold(conn: psycopg.Connection, profile_id: UUID) -> int | None:
+    row = conn.execute(
+        "select shortlist_threshold from profiles where id = %s", (profile_id,)
+    ).fetchone()
+    return row["shortlist_threshold"] if row else None
+
+
 def update_profile(conn: psycopg.Connection, profile_id: UUID, update: ProfileUpdate) -> None:
     conn.execute(
         """

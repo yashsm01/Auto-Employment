@@ -43,7 +43,7 @@ _STATUS_META = {
     "followed_up": "Followed up",
     "replied": "Replied",
 }
-_SOURCE_LABELS = {
+SOURCE_LABELS = {
     "trademe": "Trade Me",
     "gmail_alert": "Job alert email",
     "ats": "Company site",
@@ -134,11 +134,11 @@ def format_salary(low: int | None, high: int | None) -> str:
     return f"NZ${low / 1000:g}–{high / 1000:g}k"
 
 
-def _source_label(source: str, external_id: str) -> str:
+def source_label(source: str, external_id: str) -> str:
     """Name exactly where a job came from."""
     if source == "ats":
         return _BOARD_LABELS.get(external_id.split(":", 1)[0], "Company site")
-    return _SOURCE_LABELS.get(source, source)
+    return SOURCE_LABELS.get(source, source)
 
 
 def _city(location: str, region: str) -> str:
@@ -164,7 +164,7 @@ def _card(row: dict[str, Any]) -> BoardCard:
         city=_city(row["location"], row["region"]),
         score=row["score"],
         meta=_card_meta(row),
-        source=_source_label(row["source"], row["external_id"]),
+        source=source_label(row["source"], row["external_id"]),
         is_example=row["source"] == "example",
     )
 
@@ -204,7 +204,7 @@ def shortlist_items(
                 company=row["company"],
                 city=_city(row["location"], row["region"]),
                 salary=format_salary(row["salary_min"], row["salary_max"]),
-                source=_source_label(row["source"], row["external_id"]),
+                source=source_label(row["source"], row["external_id"]),
                 matched_skills=row["matched_skills"],
                 missing_skills=row["missing_skills"],
                 reason=row["score_reason"] or "",
@@ -253,7 +253,7 @@ def detail(
         city=city,
         location=row["location"],
         salary=format_salary(row["salary_min"], row["salary_max"]),
-        source=_source_label(row["source"], row["external_id"]),
+        source=source_label(row["source"], row["external_id"]),
         url=safe_url(row["url"]),
         description=row["description"],
         matched_skills=row["matched_skills"],

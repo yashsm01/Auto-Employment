@@ -736,10 +736,92 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Activity */
+        get: operations["get_activity_activity_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** ActivityItem */
+        ActivityItem: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "email" | "follow_up" | "whatsapp" | "reply" | "step" | "search";
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** Status */
+            status: string;
+            /** Application Id */
+            application_id?: string | null;
+            /** Application Kind */
+            application_kind?: ("advert" | "speculative") | null;
+            /** Job Title */
+            job_title?: string | null;
+            /** Company */
+            company?: string | null;
+            /** To */
+            to?: string | null;
+            /** Subject */
+            subject?: string | null;
+            /** Job Source */
+            job_source?: string | null;
+            /** Address Source */
+            address_source?: string | null;
+            /** Approved By */
+            approved_by?: ("auto" | "you") | null;
+            /** Follow Up Number */
+            follow_up_number?: number | null;
+            /** Text */
+            text?: string | null;
+            /** Error */
+            error?: string | null;
+            /** Sources */
+            sources?: components["schemas"]["SearchSource"][];
+            /** Shortlisted */
+            shortlisted?: number | null;
+        };
+        /** ActivitySummary */
+        ActivitySummary: {
+            /** Emails Sent */
+            emails_sent: number;
+            /** Follow Ups Sent */
+            follow_ups_sent: number;
+            /** Replies */
+            replies: number;
+            /** Bounces */
+            bounces: number;
+            /** Whatsapp Sent */
+            whatsapp_sent: number;
+            /** Whatsapp Failed */
+            whatsapp_failed: number;
+        };
+        /** ActivityView */
+        ActivityView: {
+            /** Items */
+            items: components["schemas"]["ActivityItem"][];
+            summary: components["schemas"]["ActivitySummary"];
+            coming_up: components["schemas"]["ComingUp"];
+        };
         /** AdvertContact */
         AdvertContact: {
             /** Name */
@@ -1017,6 +1099,15 @@ export interface components {
             used_this_month: number;
             /** Monthly Limit */
             monthly_limit: number;
+        };
+        /** ComingUp */
+        ComingUp: {
+            /** Queued */
+            queued: components["schemas"]["UpcomingEmail"][];
+            /** Follow Ups Due */
+            follow_ups_due: components["schemas"]["UpcomingFollowUp"][];
+            /** Waiting For Email */
+            waiting_for_email: components["schemas"]["WaitingJob"][];
         };
         /**
          * ContactDetails
@@ -1567,6 +1658,11 @@ export interface components {
              * @default 0
              */
             closed_outside_areas: number;
+            /**
+             * Reopened
+             * @default 0
+             */
+            reopened: number;
         };
         /** Recruiter */
         Recruiter: {
@@ -1699,6 +1795,17 @@ export interface components {
         SavedEmployers: {
             /** Items */
             items: components["schemas"]["SavedEmployer"][];
+        };
+        /** SearchSource */
+        SearchSource: {
+            /** Source */
+            source: string;
+            /** Jobs */
+            jobs: number;
+            /** Status */
+            status: string;
+            /** Detail */
+            detail?: string | null;
         };
         /** SendRequest */
         SendRequest: {
@@ -1930,6 +2037,46 @@ export interface components {
              */
             cover_note: string;
         };
+        /** UpcomingEmail */
+        UpcomingEmail: {
+            /**
+             * Application Id
+             * Format: uuid
+             */
+            application_id: string;
+            /** Job Title */
+            job_title: string;
+            /** Company */
+            company: string;
+            /** To */
+            to: string;
+            /** Kind */
+            kind: string;
+            /** Status */
+            status: string;
+            /**
+             * Scheduled At
+             * Format: date-time
+             */
+            scheduled_at: string;
+        };
+        /** UpcomingFollowUp */
+        UpcomingFollowUp: {
+            /**
+             * Application Id
+             * Format: uuid
+             */
+            application_id: string;
+            /** Job Title */
+            job_title: string;
+            /** Company */
+            company: string;
+            /**
+             * Due
+             * Format: date
+             */
+            due: string;
+        };
         /** ValidationError */
         ValidationError: {
             /** Location */
@@ -1981,6 +2128,18 @@ export interface components {
             call_status?: string | null;
             /** Captured Email */
             captured_email?: string | null;
+        };
+        /** WaitingJob */
+        WaitingJob: {
+            /**
+             * Application Id
+             * Format: uuid
+             */
+            application_id: string;
+            /** Job Title */
+            job_title: string;
+            /** Company */
+            company: string;
         };
         /** WhatsAppLink */
         WhatsAppLink: {
@@ -3431,6 +3590,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SkillDecisionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_activity_activity_get: {
+        parameters: {
+            query?: {
+                range?: "today" | "week" | "all";
+                kind?: "all" | "emails" | "follow_ups" | "whatsapp" | "replies" | "searches";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivityView"];
                 };
             };
             /** @description Validation Error */

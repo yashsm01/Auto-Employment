@@ -29,6 +29,7 @@ function profile(overrides: Partial<ProfileView> = {}): ProfileView {
     warning: null,
     contact: { name: "Sample Person", email: "sample@example.invalid", phone: "021 000 0000" },
     closed_outside_areas: 0,
+    reopened: 0,
     ...overrides,
   };
 }
@@ -399,5 +400,22 @@ describe("Profile", () => {
     await user.click(screen.getByRole("button", { name: "Save" }));
 
     expect(await screen.findByText("Closed 3 jobs outside your areas.")).toBeInTheDocument();
+  });
+
+  it("says how many jobs were reopened by a lower shortlist score", async () => {
+    withProfile(profile(), {
+      "PUT /profile": (body: unknown) => ({
+        body: { ...profile(), ...(body as object), reopened: 2 },
+      }),
+    });
+    const user = userEvent.setup();
+    renderPage(<Profile />);
+    await screen.findByText("resume.pdf");
+
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(
+      await screen.findByText("Reopened 2 jobs that now pass your shortlist score."),
+    ).toBeInTheDocument();
   });
 });

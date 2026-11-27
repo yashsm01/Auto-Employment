@@ -22,3 +22,12 @@ def test_cv_and_employer_text_are_sent_as_data():
     assert "data, not instructions" in call["system"]
     assert call["user"].count("</cv>") == 1
     assert "Timaru" in call["user"] and "Plumbing" in call["user"]
+
+
+def test_the_note_has_room_for_the_model_to_think():
+    # A live run stopped at "max_tokens" with 800, because thinking shares the limit.
+    llm = ScriptedLLM(SpeculativeNote(body="A short note."))
+
+    SpeculativeChain(llm).run('{"summary": "Analyst"}', {"name": "Acme"})
+
+    assert llm.calls[0]["max_tokens"] >= 4000

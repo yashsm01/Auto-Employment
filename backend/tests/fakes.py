@@ -45,7 +45,9 @@ class ScriptedLLM:
         self.output_tokens = 0
 
     def parse(self, *, system: str, user: str, schema: type, max_tokens: int = 4000):
-        self.calls.append({"system": system, "user": user, "schema": schema})
+        self.calls.append(
+            {"system": system, "user": user, "schema": schema, "max_tokens": max_tokens}
+        )
         if not self.results:
             raise ProviderError("scripted", "no result queued")
         result = self.results.pop(0)

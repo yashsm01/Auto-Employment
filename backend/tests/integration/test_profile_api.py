@@ -1,3 +1,5 @@
+from datetime import UTC, datetime, timedelta
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -5,6 +7,7 @@ from app.core.config import Settings
 from app.core.deps import get_settings
 from app.main import create_app
 from app.repositories import events_repo, profiles_repo
+from app.services import outbox_service
 from tests.documents import SAMPLE_RESUME_LINES, make_docx, make_pdf
 
 pytestmark = pytest.mark.postgres
@@ -286,3 +289,155 @@ def test_clearing_all_areas_closes_nothing(client, conn):
 
     assert response.json()["closed_outside_areas"] == 0
     assert _status(conn, dunedin) == "found"
+
+
+def _save(client, **changes):
+    return client.put("/profile", json=_editable(client.get("/profile").json(), **changes))
+
+
+def _track_closed(
+    conn, *, external_id, title, score, events, location="Auckland Central, Auckland",
+    region="Auckland", closes_at=None, source="trademe", found_at=None,
+):
+    """Store a closed, scored application. events is a list of (type, payload) pairs."""
+    profile_id = profiles_repo.first_profile_id(conn)
+    job = conn.execute(
+        "insert into jobs (source, external_id, title, location, region, closes_at, dedupe_hash) "
+        "values (%s, %s, %s, %s, %s, %s, %s) returning id",
+        (source, external_id, title, location, region, closes_at, f"hash-reopen-{external_id}"),
+    ).fetchone()
+    application = conn.execute(
+        "insert into applications (profile_id, job_id, status, score, created_at) "
+        "values (%s, %s, 'closed', %s, coalesce(%s, now())) returning id",
+        (profile_id, job["id"], score, found_at),
+    ).fetchone()
+    for event_type, payload in events:
+        events_repo.add(conn, event_type, application_id=application["id"], payload=payload)
+    conn.commit()
+    return application["id"]
+
+
+def test_lowering_the_score_reopens_jobs_closed_by_score(client, conn):
+    _save_regions(client, ["Auckland"]).raise_for_status()
+    _save(client, shortlist_threshold=65).raise_for_status()
+    reopen = _track_closed(
+        conn, external_id="r1", title="Python Developer", score=58,
+        events=[("found", {"score": 58})],
+    )
+
+    response = _save(client, shortlist_threshold=55)
+
+    assert response.status_code == 200
+    assert response.json()["reopened"] == 1
+    assert _status(conn, reopen) == "shortlisted"
+    assert _notes(conn, reopen) == ["Reopened: passes your new shortlist score"]
+
+
+def test_reopen_skips_jobs_closed_for_other_reasons(client, conn):
+    _save_regions(client, ["Auckland"]).raise_for_status()
+    _save(client, shortlist_threshold=65).raise_for_status()
+    found = {"score": 60}
+    skipped = _track_closed(
+        conn, external_id="s1", title="Python Developer", score=60,
+        events=[("found", found), ("skipped", {})],
+    )
+    outside = _track_closed(
+        conn, external_id="o1", title="Python Developer", score=60,
+        events=[("found", found), ("note", {"text": "Outside your areas"})],
+    )
+    auto_closed = _track_closed(
+        conn, external_id="m1", title="Python Developer", score=60, events=[("found", found)],
+    )
+    # Close it through the real Google Maps outreach shutdown, which writes its own note.
+    conn.execute(
+        "update applications set kind = 'speculative', status = 'approved' where id = %s",
+        (auto_closed,),
+    )
+    outbox_service.stop_speculative_outreach(conn, profiles_repo.first_profile_id(conn))
+    conn.commit()
+    expired = _track_closed(
+        conn, external_id="x1", title="Python Developer", score=60, events=[("found", found)],
+        closes_at=datetime(2020, 1, 1, tzinfo=UTC),
+    )
+    avoided = _track_closed(
+        conn, external_id="v1", title="Sales Engineer", score=60, events=[("found", found)],
+    )
+
+    response = _save(client, shortlist_threshold=55, avoid_keywords=["Sales"])
+
+    assert response.json()["reopened"] == 0
+    assert _notes(conn, auto_closed) == [outbox_service.GOOGLE_MAPS_OFF]
+    for application_id in (skipped, outside, auto_closed, expired, avoided):
+        assert _status(conn, application_id) == "closed"
+
+
+def test_raising_the_score_reopens_nothing(client, conn):
+    _save_regions(client, ["Auckland"]).raise_for_status()
+    _save(client, shortlist_threshold=55).raise_for_status()
+    stays_closed = _track_closed(
+        conn, external_id="u1", title="Python Developer", score=58, events=[("found", {})],
+    )
+
+    response = _save(client, shortlist_threshold=65)
+
+    assert response.json()["reopened"] == 0
+    assert _status(conn, stays_closed) == "closed"
+
+
+def test_reopen_skips_jobs_found_more_than_14_days_ago(client, conn):
+    _save_regions(client, ["Auckland"]).raise_for_status()
+    _save(client, shortlist_threshold=65).raise_for_status()
+    stale = _track_closed(
+        conn, external_id="old1", title="Python Developer", score=58,
+        events=[("found", {"score": 58})],
+        found_at=datetime.now(UTC) - timedelta(days=20),
+    )
+
+    response = _save(client, shortlist_threshold=55)
+
+    assert response.json()["reopened"] == 0
+    assert _status(conn, stale) == "closed"
+
+
+def test_reopen_takes_jobs_found_within_14_days(client, conn):
+    _save_regions(client, ["Auckland"]).raise_for_status()
+    _save(client, shortlist_threshold=65).raise_for_status()
+    recent = _track_closed(
+        conn, external_id="new1", title="Python Developer", score=58,
+        events=[("found", {"score": 58})],
+        found_at=datetime.now(UTC) - timedelta(days=3),
+    )
+
+    response = _save(client, shortlist_threshold=55)
+
+    assert response.json()["reopened"] == 1
+    assert _status(conn, recent) == "shortlisted"
+
+
+def test_reopen_keeps_a_goa_job_closed_when_areas_are_empty(client, conn):
+    _save_regions(client, []).raise_for_status()
+    _save(client, shortlist_threshold=65).raise_for_status()
+    goa = _track_closed(
+        conn, external_id="goa1", title="Python Developer", score=58,
+        events=[("found", {"score": 58})], location="Ponda, Goa", region="",
+        source="gmail_alert",
+    )
+
+    response = _save(client, shortlist_threshold=55)
+
+    assert response.json()["reopened"] == 0
+    assert _status(conn, goa) == "closed"
+
+
+def test_reopen_keeps_an_auckland_job_when_areas_are_empty(client, conn):
+    _save_regions(client, []).raise_for_status()
+    _save(client, shortlist_threshold=65).raise_for_status()
+    auckland = _track_closed(
+        conn, external_id="akl1", title="Python Developer", score=58,
+        events=[("found", {"score": 58})],
+    )
+
+    response = _save(client, shortlist_threshold=55)
+
+    assert response.json()["reopened"] == 1
+    assert _status(conn, auckland) == "shortlisted"

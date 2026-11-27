@@ -17,10 +17,11 @@ def get_profile(conn: ConnDep, profile_id: ProfileIdDep, settings: SettingsDep) 
 def save_profile(
     body: ProfileUpdate, conn: ConnDep, profile_id: ProfileIdDep, settings: SettingsDep
 ) -> ProfileView:
-    closed = resume_service.update(conn, profile_id, body)
+    changes = resume_service.update(conn, profile_id, body)
     conn.commit()
     view = resume_service.get_view(conn, profile_id, settings)
-    view.closed_outside_areas = closed
+    view.closed_outside_areas = changes.closed_outside_areas
+    view.reopened = changes.reopened
     return view
 
 

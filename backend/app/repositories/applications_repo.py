@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -120,6 +121,43 @@ def open_with_places(conn: psycopg.Connection, profile_id: UUID | str) -> list[d
         """,
         (profile_id,),
     ).fetchall()
+
+
+def closed_by_score(
+    conn: psycopg.Connection, profile_id: UUID | str, threshold: int, found_since: datetime
+) -> list[dict[str, Any]]:
+    """Closed applications found since a date that scored at least the threshold.
+
+    Only jobs that never had an event besides 'found' qualify.
+    """
+    return conn.execute(
+        """
+        select a.id, j.source, j.external_id, j.title, j.location, j.region,
+               j.salary_min, j.salary_max, j.closes_at,
+               coalesce(c.name, 'Unknown employer') as company
+        from applications a
+        join jobs j on j.id = a.job_id
+        left join companies c on c.id = j.company_id
+        where a.profile_id = %s and a.status = 'closed' and a.score >= %s
+          and a.created_at >= %s
+          and exists (select 1 from events e where e.application_id = a.id)
+          and not exists (
+              select 1 from events e where e.application_id = a.id and e.type <> 'found'
+          )
+        order by a.score desc, a.id
+        """,
+        (profile_id, threshold, found_since),
+    ).fetchall()
+
+
+def reopen(conn: psycopg.Connection, application_ids: list[UUID]) -> None:
+    conn.execute(
+        """
+        update applications set status = 'shortlisted', updated_at = now()
+        where id = any(%s) and status = 'closed'
+        """,
+        (application_ids,),
+    )
 
 
 def close_many(conn: psycopg.Connection, application_ids: list[UUID]) -> None:

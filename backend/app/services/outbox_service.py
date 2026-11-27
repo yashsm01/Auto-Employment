@@ -10,7 +10,7 @@ import psycopg
 
 from app.core.config import Settings
 from app.core.documents import extract_contact_details
-from app.core.emails import find_emails, is_valid_email
+from app.core.emails import find_emails, is_placeholder_email, is_valid_email
 from app.core.errors import BadRequest, Conflict, NotFound
 from app.core.phones import nz_e164
 from app.core.workdays import add_working_days, nz_day_start, nz_today
@@ -174,8 +174,10 @@ def suggested_address(conn: psycopg.Connection, row: dict[str, Any]) -> str | No
         *outbox_repo.company_emails(conn, company_id),
     ]
     for address in candidates:
-        if address and is_valid_email(address.strip().casefold()):
-            return address.strip().casefold()
+        cleaned = (address or "").strip().casefold()
+        # Facts saved before placeholders were filtered can still hold one.
+        if cleaned and is_valid_email(cleaned) and not is_placeholder_email(cleaned):
+            return cleaned
     return None
 
 

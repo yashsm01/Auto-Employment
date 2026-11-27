@@ -214,8 +214,9 @@ def _create(
 
 
 def _saved_company_ids(conn: psycopg.Connection, profile_id: UUID) -> list[UUID]:
+    """Newest saved first, so employers found for the current business types come first."""
     entries = employers_repo.load_data(conn, profile_id).get("saved_employers") or []
-    return [UUID(entry["company_id"]) for entry in entries]
+    return [UUID(entry["company_id"]) for entry in reversed(entries)]
 
 
 def run_daily(

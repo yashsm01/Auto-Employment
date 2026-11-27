@@ -13,6 +13,7 @@ from uuid import UUID
 import psycopg
 from psycopg.types.json import Jsonb
 
+from app.chains.manager import get_business_types_chain
 from app.core.config import Settings
 from app.core.errors import AppError, BadRequest
 from app.core.workdays import nz_day_start
@@ -114,13 +115,41 @@ def approved_today(conn: psycopg.Connection, profile_id: UUID | str, now: dateti
     ).fetchone()["n"]
 
 
-def _suggested_business_types(conn: psycopg.Connection, profile_id: UUID | str) -> list[str]:
+def _suggested_business_types(conn: psycopg.Connection, profile_id: UUID | str,
+                              settings: Settings) -> list[str]:
+    """The resume's industries first. Without any, the AI suggests types from the resume's
+    titles and skills, once per resume: the answer, even an empty one, is kept on the base
+    resume. Example resumes never reach the AI."""
     context = profiles_repo.load_search_context(conn, profile_id)
     if context is None:
         return []
-    usable = [item for item in clean_business_types(context[0].industries)
+    resume = context[0]
+    usable = [item for item in clean_business_types(resume.industries)
               if len(item) <= MAX_BUSINESS_TYPE_LENGTH]
-    return usable[:MAX_BUSINESS_TYPES]
+    if usable:
+        return usable[:MAX_BUSINESS_TYPES]
+    if not _has_own_resume(conn, profile_id):
+        return []
+    base = resumes_repo.latest_base(conn, profile_id)
+    if base is None:
+        return []
+    cached = base["content"].get("business_types_suggested")
+    if isinstance(cached, list):
+        return list(cached)
+    titles = list(resume.titles)
+    skills = [skill.name for skill in resume.skills]
+    chain = get_business_types_chain(settings)
+    if chain is None or not (titles or skills):
+        return []
+    conn.commit()  # no transaction is held open while the AI is called
+    try:
+        suggested = chain.run(titles, skills)
+    except AppError:
+        logger.warning("Business type suggestions failed", exc_info=True)
+        return []
+    resumes_repo.save_business_types_suggested(conn, base["id"], suggested)
+    conn.commit()
+    return suggested
 
 
 def view(conn: psycopg.Connection, profile_id: UUID | str, settings: Settings,
@@ -132,7 +161,7 @@ def view(conn: psycopg.Connection, profile_id: UUID | str, settings: Settings,
         sending_enabled=outbox_service.sending_configured(settings),
         calls_enabled=calls_service.automatic(settings),
         business_types_suggested=[] if current.business_types
-        else _suggested_business_types(conn, profile_id),
+        else _suggested_business_types(conn, profile_id, settings),
     )
 
 

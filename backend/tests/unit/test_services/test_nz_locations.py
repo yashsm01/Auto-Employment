@@ -91,3 +91,92 @@ def test_many_towns_do_not_crowd_out_job_titles():
 
     assert len(queries) == 10
     assert {keywords_for(query, towns) for query in queries} == set(titles)
+
+
+@pytest.mark.parametrize("source", ["gmail_alert", "serpapi", "ats"])
+def test_all_of_new_zealand_drops_an_indian_job_from_every_source(source):
+    assert _kept([_at("Ponda, Goa", source=source)], []) == []
+
+
+def test_all_of_new_zealand_keeps_an_auckland_alert_email_job():
+    assert _kept([_at("Auckland", source="gmail_alert")], []) == ["Auckland"]
+
+
+def test_all_of_new_zealand_keeps_nz_remote_wording_from_alert_emails():
+    location = "Remote, New Zealand"
+
+    assert _kept([_at(location, source="gmail_alert")], []) == [location]
+
+
+def test_all_of_new_zealand_keeps_a_blank_location_only_for_nz_only_sources():
+    trademe = _at("", source="trademe")
+    alert = _at("", source="gmail_alert")
+
+    assert _kept([trademe, alert], []) == [""]
+
+
+def test_all_of_new_zealand_keeps_a_maps_address_in_new_zealand():
+    from app.services.lead_service import place_in_regions
+
+    assert place_in_regions("1 Main St, Timaru 7910, New Zealand", []) is True
+    assert place_in_regions("Ponda, Goa, India", []) is False
+
+
+def test_all_of_new_zealand_keeps_the_default_test_job():
+    kept = drop_unwanted([make_job(source="trademe")], make_prefs(regions=[]), NOW)
+
+    assert [job.external_id for job in kept] == ["1"]
+
+
+def test_all_of_new_zealand_keeps_a_job_whose_region_is_new_zealand():
+    job = _at("Auckland", source="gmail_alert", region="Auckland")
+
+    assert _kept([job], []) == ["Auckland"]
+
+
+def test_all_of_new_zealand_still_drops_a_goa_job_with_a_blank_region():
+    job = _at("Ponda, Goa", source="gmail_alert", region="")
+
+    assert _kept([job], []) == []
+
+
+@pytest.mark.parametrize(
+    ("source", "location"),
+    [
+        ("gmail_alert", "Parnell, Auckland"),
+        ("gmail_alert", "Auckland City, Auckland"),
+        ("gmail_alert", "Wellington Central, Wellington"),
+        ("gmail_alert", "12 Queen Street, Auckland 1010"),
+        ("gmail_alert", "Remote, New Zealand"),
+        ("trademe", "Auckland City, Auckland"),
+        ("nearby", "5 High Street, Timaru 7910"),
+    ],
+)
+def test_all_of_new_zealand_keeps_nz_places_inside_a_location(source, location):
+    assert _kept([_at(location, source=source)], []) == [location]
+
+
+@pytest.mark.parametrize(
+    ("source", "location"),
+    [
+        ("gmail_alert", "Ponda, Goa"),
+        ("gmail_alert", "South Goa District, Goa"),
+        ("gmail_alert", "Bengaluru, Karnataka"),
+        ("gmail_alert", ""),
+    ],
+)
+def test_all_of_new_zealand_drops_indian_or_blank_alert_locations(source, location):
+    assert _kept([_at(location, source=source)], []) == []
+
+
+def test_all_of_new_zealand_keeps_nz_sources_whatever_the_location():
+    jobs = [_at("Ponda, Goa", source="trademe"), _at("Ponda, Goa", source="nearby")]
+
+    assert _kept(jobs, []) == ["Ponda, Goa", "Ponda, Goa"]
+
+
+def test_all_of_new_zealand_keeps_a_maps_address_without_new_zealand_in_it():
+    from app.services.lead_service import place_in_regions
+
+    assert place_in_regions("5 High Street, Timaru 7910", []) is True
+    assert place_in_regions("Ponda, Goa, India", []) is False

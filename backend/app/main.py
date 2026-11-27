@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api import (
+    activity,
     applications,
     auto,
     calls,
@@ -78,6 +79,7 @@ def create_app(run_scheduler: bool = False) -> FastAPI:
     app.include_router(runs.router)
     app.include_router(master_cv.router)
     app.include_router(coverage.router)
+    app.include_router(activity.router)
     return app
 
 

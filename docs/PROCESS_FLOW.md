@@ -59,6 +59,7 @@ stateDiagram-v2
     followed_up --> replied
     followed_up --> closed: 2 follow-ups, no reply (enquiry: 1)
     replied --> [*]
+    closed --> shortlisted: shortlist score lowered, still passes
     closed --> [*]
 ```
 
@@ -76,6 +77,17 @@ stateDiagram-v2
 - With a Google Maps key and a real resume, each search first finds employers for your titles and towns, rotating towns day by day, and saves them. Removed employers are not added back.
 - The `employer_sites` source reads 8 saved employers' websites per search, longest unchecked first. A linked Greenhouse, Lever or Ashby board is read directly. Otherwise AI lists jobs from the careers page, and any title not on the page is dropped.
 - Every run stores a per-source report in `graph_runs.output.sources`, which the Pipeline page shows as "Where the last search looked".
+
+## Shortlist score and reopen rules
+
+Code: `services/resume_service.py` (`update`, `_reopen_by_score`), `repositories/applications_repo.py` (`closed_by_score`, `reopen`), `services/lead_service.py` (`is_wanted`).
+
+- `PUT /profile` saves the profile in one transaction. It saves the areas first (closing jobs outside them with "Outside your areas"), then the score, then reopens. A failure rolls all of it back.
+- Reopening runs only when the saved `shortlist_threshold` goes down. Raising it, or saving the same value, reopens nothing.
+- A candidate is a closed application with `score >= the new threshold` that was found in the last 14 days (`applications.created_at`; older jobs stay closed), with at least one event, and no event except `found`. A job closed only by score has just its `found` event, so it qualifies. A job with a decision, a skip, a note such as "Outside your areas", or no events (closed for no matching skills) does not.
+- Each candidate is then checked with `is_wanted` against the saved settings, so the new words to avoid apply: not past its closing date, no word to avoid in its title (whole word or phrase), its top pay (`salary_max`, else `salary_min`) not below your minimum, and inside your areas. Empty areas mean all of New Zealand: a job passes only when its location is recognised as NZ by `is_nz_location` (NZ remote wording included), for every source. A blank location passes only from the NZ-only sources `trademe` and `nearby`.
+- A reopened job becomes `shortlisted` and gets the note "Reopened: passes your new shortlist score". Nothing else is written: no decision, feedback or auto mode approval. From then on it is treated like any other shortlisted job, so auto mode approves it if its score is at least the auto mode minimum.
+- The save response gives `reopened` (the count). The Profile page says "Reopened N jobs that now pass your shortlist score."
 
 ## Resume graph rules in Phase 2
 
@@ -220,7 +232,7 @@ Code: `services/contact_service.py`, `services/contact_extract.py`, `chains/recr
 
 ## Auto mode rules in Phase 5
 
-- **Settings:** stored in `profiles.auto_mode` (on/off) and `settings.ai.auto` (`min_score` 0–100, default 80; `daily_limit` 0–20, default 5). It's off by default. The Google Maps settings are in `profiles.prospects_enabled`, `profiles.prospects_per_day` and `profiles.business_types` (see Google Maps outreach rules).
+- **Settings:** stored in `profiles.auto_mode` (on/off) and `settings.ai.auto` (`min_score` 0–100, default 80; `daily_limit` 0–20, default 5). It's off by default. The Google Maps settings are in `profiles.prospects_enabled`, `profiles.prospects_per_day` and `profiles.business_types` (see Google Maps outreach rules). When no business types are saved, Settings shows suggested ones (see Business types there).
 - **When it runs:** first in every outbox run, under the same lock, before replies, follow-ups, sending and calls. It skips any profile that is switched off or has no uploaded resume of its own.
 - **Jobs:** shortlisted jobs with `score >= min_score` from real sources (never `example`), best score first, up to `daily_limit` per NZ day (counted by `applications.auto_approved_at`). Each is approved through the normal decision (feedback row, `approved` event), marked `auto_approved_at`, noted "Approved by auto mode", and passed to deep search's approval hook.
 - **Resumes:** status `ready` and `auto_approved_at` set → the resume is approved through the normal review decision. Resumes for jobs the user approved by hand are never approved automatically.
@@ -240,6 +252,7 @@ Code: `services/prospect_service.py`, `workers/lead_job.py` (`run_prospecting`),
 - **One run at a time.** `run_daily` takes a session advisory try-lock per profile before it counts today's enquiries. A run that finds the lock held creates nothing and logs a line.
 - **When it runs.** After the daily search (`daily_search_hour`, 7 am NZ), once per run. A failure is logged and does not stop the scheduler.
 - **Business types.** With `business_types` set, discovery searches "{type} in {town}" for each town and type, instead of job titles. The saved `discovery_cursor` says which search is next and moves on by one for each search made, so the next run carries on. This applies even with Auto mode off.
+- **Suggested business types** (`auto_service._suggested_business_types`). The resume's own `industries` come first (up to 20, each 60 characters or fewer). With no industries, and only for your own uploaded resume (never the example), a small AI step (`chains/business_types_chain.py`, `BusinessTypesChain.run`, using the Claude key) suggests up to 5 types from the resume's titles and skill names. Only those two lists are sent. Without a Claude key, or with no titles or skills, nothing is suggested. The answer is saved in the base resume's content as `business_types_suggested` and reused. An empty answer is saved too (as an empty list), so each resume is asked once. A failed AI call is not saved, so the app asks again next time. `auto_service.view` returns the suggestion only while no business types are saved.
 - **Daily cap.** At most `prospects_per_day` (1 to 10, default 5) new speculative applications per New Zealand day. Only this profile's speculative records count, from midnight NZ.
 - **Order and filters.** Saved employers, oldest saved first. An employer is passed over, with nothing counted and tried again on a later day, when it has no address, is outside the areas, or has any application from this profile. An employer already in `outreach_blocks` is passed over.
 - **Lookup first.** The employer's website is looked up (not forced, so a check within 30 days is reused). If the lookup fails, the employer is passed over for this run.
@@ -253,6 +266,23 @@ Code: `services/prospect_service.py`, `workers/lead_job.py` (`run_prospecting`),
 - **Follow-up.** One follow-up, in the same thread: "Kia ora," then "I'm following up on my earlier email about opportunities at {company}, sent on {date}", your signature and the same stop line. Then the job closes with "Closed: no reply after one follow-up". It never makes a call.
 - **Reply** blocks the employer (`replied`). **Bounce** closes the enquiry and blocks the employer (`bounced`). **Cancelling** a queued enquiry closes it ("Closed: you cancelled the enquiry").
 - **Changing areas** (saving changed areas on the profile) closes found and shortlisted applications whose place is outside the new areas, with the note "Outside your areas". Empty areas close nothing.
+
+## Activity page rules
+
+Code: `services/activity_service.py` (`view`), `repositories/activity_repo.py`, `api/activity.py` (`GET /activity?range=today|week|all&kind=all|emails|follow_ups|whatsapp|replies|searches`), `frontend/src/pages/Activity.tsx`.
+
+- Read only. The page sends nothing and writes nothing. It merges what the app already recorded: `outbox`, `notifications`, `events`, `graph_runs`, and the employer's facts, contacts and saved details.
+- **Ranges:** `today` starts at the New Zealand day's midnight. `week` is the last 7 × 24 hours. `all` has no start.
+- **Summary:** counts the whole range, before the kind filter and the 200-item cap. Emails sent and follow-ups sent count `sent` rows. Bounces count emails and follow-ups that are bounced. WhatsApp sent and failed count notifications with those statuses.
+- **Filters:** `emails` shows email items. `follow_ups` shows follow-up items. `whatsapp` shows WhatsApp items. `replies` shows reply items and bounced emails and follow-ups. `searches` shows search items. Auto mode steps are shown under `all` only.
+- **Email items** come from `outbox` rows of kind `application` (Email) and `follow_up` (Follow-up). The status is the outbox status, except a `failed` row whose error starts with "Bounced:", which shows as `bounced`. The time is the sent time, or the scheduled time if not sent yet. The follow-up number counts all of an application's follow-ups, in order.
+- **Approved by:** "auto" when the application has `auto_approved_at`, otherwise "you".
+- **Address source,** first match wins: the advert text contains the address → the advert. Otherwise the employer's facts for that address, in this order: advert (`job_post`), their website, Google Maps (`places`), the NZ business register (`nzbn`), web research (`tavily`), typed by you (`manual`). Then a recruiter address from the employer's website → their website. Then the employer's saved email → the employer's saved details. Otherwise → typed by you.
+- **WhatsApp items** are every notification, all of which are sent as WhatsApp updates. The message text is shown, with the error when it failed. The user's phone number is never stored on a notification, so none is shown.
+- **Reply items** are `replied` events. **Auto mode steps** are `approved`, `skipped` and `note` events, so "Approved by auto mode", "Reopened: …", "Closed: …" and "Outside your areas" appear there.
+- **Search items** are `lead` graph runs. Each shows each source's status (for example "not connected"), its job count, the shortlisted count and the Google Maps line. Search runs are not tied to a profile, because the app has one profile today.
+- **Coming up:** queued emails (with their scheduled time), follow-ups due (with their due date), and jobs approved but not emailed yet (`status = approved` with no `apply_method`, shown as "Approved, not emailed yet"). Only `queued` emails are listed; drafts stay in the feed as "Draft waiting for you".
+- Every job item links to its job's page. Only addresses the app already holds are shown.
 
 ## Evening summary rules
 

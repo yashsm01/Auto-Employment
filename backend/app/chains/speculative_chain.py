@@ -40,6 +40,7 @@ class SpeculativeChain:
             system=SYSTEM_PROMPT,
             user=f"<employer>\n{facts}\n</employer>\n\n<cv>\n{cv}\n</cv>",
             schema=SpeculativeNote,
-            max_tokens=800,
+            # Room for the model's thinking as well as the short note; 800 stopped live runs.
+            max_tokens=4000,
         )
         return result.body.strip()

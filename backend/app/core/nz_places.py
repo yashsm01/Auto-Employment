@@ -13,7 +13,7 @@ from app.core.normalize import contains_term
 
 NZ_PLACES = frozenset(
     {
-        "ashburton", "auckland", "bay of plenty", "blenheim",
+        "ashburton", "auckland", "bay of plenty", "blenheim", "bluff",
         "canterbury", "christchurch", "dargaville", "dunedin", "feilding", "gisborne",
         "greymouth", "hamilton", "havelock north", "hawera", "hawke's bay", "hawkes bay",
         "hokitika", "invercargill", "kaitaia", "kapiti", "kapiti coast", "kerikeri", "levin",
@@ -49,5 +49,14 @@ def is_nz_location(location: str, chosen_places: Iterable[str] = ()) -> bool:
         parts = [part for part in _PARTS.split(alternative) if part]
         places = [part for part in parts if part not in _WORK_STYLE_WORDS]
         if places and all(place in known for place in places):
+            return True
+    return False
+
+
+def mentions_nz_place(location: str) -> bool:
+    """True if any comma-separated part names a known NZ place as a whole word, such as
+    "Parnell, Auckland" or "12 Queen Street, Auckland 1010"."""
+    for part in fold_place(location).split(","):
+        if any(contains_term(part, place) for place in NZ_PLACES):
             return True
     return False

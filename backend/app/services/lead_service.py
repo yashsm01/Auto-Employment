@@ -10,7 +10,7 @@ import psycopg
 
 from app.core.errors import NotFound, ProviderError
 from app.core.normalize import contains_term
-from app.core.nz_places import fold_place, is_nz_location
+from app.core.nz_places import fold_place, is_nz_location, mentions_nz_place
 from app.providers.jobs.base import JobSource
 from app.repositories import jobs_repo, profiles_repo
 from app.schemas.job import JobDraft
@@ -142,10 +142,10 @@ def dedupe_jobs(jobs: Iterable[JobDraft], seen: Iterable[str] = ()) -> list[JobD
 def place_in_regions(place_text: str, regions: list[str], title: str = "") -> bool:
     """True if a place (or a remote job's title) matches one of the chosen regions.
 
-    An empty list means all of New Zealand.
+    An empty list means all of New Zealand, so the place must be recognised as NZ.
     """
     if not regions:
-        return True
+        return is_nz_location(place_text) or mentions_nz_place(place_text)
 
     place = fold_place(place_text)
     for region in regions:
@@ -158,9 +158,21 @@ def place_in_regions(place_text: str, regions: list[str], title: str = "") -> bo
     return False
 
 
+# Sources that only ever list New Zealand jobs, so a job with no location can be kept.
+NZ_ONLY_SOURCES = frozenset({"trademe", "nearby"})
+
+
 def in_regions(
     location: str, region: str, title: str, source: str, regions: list[str]
 ) -> bool:
+    if not regions:
+        # All of New Zealand. NZ-only sources are always kept. Other sources are kept when
+        # the location names NZ or a known NZ place, and a blank location is dropped.
+        if source in NZ_ONLY_SOURCES:
+            return True
+        return bool(location.strip()) and (
+            is_nz_location(location) or mentions_nz_place(location)
+        )
     # Global company boards list jobs in other countries, some in same-named places.
     if source == "ats" and not is_nz_location(location, regions):
         return False
@@ -171,7 +183,7 @@ def _in_regions(job: JobDraft, regions: list[str]) -> bool:
     return in_regions(job.location, job.region, job.title, job.source, regions)
 
 
-def _is_wanted(job: JobDraft, prefs: SearchPreferences, now: datetime) -> bool:
+def is_wanted(job: JobDraft, prefs: SearchPreferences, now: datetime) -> bool:
     if job.closes_at is not None and job.closes_at <= now:
         return False
     if any(contains_term(job.title, word) for word in prefs.avoid_keywords):
@@ -187,4 +199,4 @@ def drop_unwanted(
     jobs: Iterable[JobDraft], prefs: SearchPreferences, now: datetime
 ) -> list[JobDraft]:
     """Remove expired jobs, avoided titles, low pay and jobs outside preferred regions."""
-    return [job for job in jobs if _is_wanted(job, prefs, now)]
+    return [job for job in jobs if is_wanted(job, prefs, now)]

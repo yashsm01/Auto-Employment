@@ -70,3 +70,4 @@ class ProfileView(ProfileUpdate):
     contact: ContactDetails = ContactDetails()
     warning: str | None = None
     closed_outside_areas: int = 0
+    reopened: int = 0

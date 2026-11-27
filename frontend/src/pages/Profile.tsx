@@ -433,6 +433,13 @@ function closedOutsideMessage(count: number): string | null {
     : `Closed ${count} jobs outside your areas.`;
 }
 
+function reopenedMessage(count: number): string | null {
+  if (count <= 0) return null;
+  return count === 1
+    ? "Reopened 1 job that now passes your shortlist score."
+    : `Reopened ${count} jobs that now pass your shortlist score.`;
+}
+
 export default function Profile() {
   const { data, error, isPending } = useProfile();
   const saveMutation = useSaveProfile();
@@ -442,6 +449,7 @@ export default function Profile() {
   const [message, setMessage] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [closedNote, setClosedNote] = useState<string | null>(null);
+  const [reopenedNote, setReopenedNote] = useState<string | null>(null);
   // The form reloads only after a save or upload, so a background refresh keeps unsaved edits.
   const [formVersion, setFormVersion] = useState(0);
 
@@ -454,6 +462,7 @@ export default function Profile() {
     setMessage(null);
     setProblem(null);
     setClosedNote(null);
+    setReopenedNote(null);
   };
 
   const handleFile = async (event: ChangeEvent<HTMLInputElement>) => {
@@ -476,6 +485,7 @@ export default function Profile() {
       const saved = await saveMutation.mutateAsync(body);
       setFormVersion((version) => version + 1);
       setClosedNote(closedOutsideMessage(saved.closed_outside_areas));
+      setReopenedNote(reopenedMessage(saved.reopened));
       if (!thenSearch) {
         setMessage("Profile saved.");
         return;
@@ -506,6 +516,11 @@ export default function Profile() {
       {closedNote && (
         <p role="status" className="m-0 text-sm font-semibold text-warn">
           {closedNote}
+        </p>
+      )}
+      {reopenedNote && (
+        <p role="status" className="m-0 text-sm font-semibold text-ok">
+          {reopenedNote}
         </p>
       )}
       {problem && <ErrorNotice message={problem} />}

@@ -392,3 +392,26 @@ def test_a_run_creates_nothing_while_another_run_holds_the_profile_lock(
     assert _speculative_count(conn, profile_id) == 0
     released = _run(conn, settings, profile_id, tools, chain)
     assert released["created"] == 1
+
+
+def test_the_newest_saved_employers_are_prospected_first(conn, database_url, tmp_path):
+    # Employers found for the current business types must come before an older list.
+    profile_id = _profile(conn)
+    _switch_on(conn, profile_id, per_day=1)
+    pages = {}
+    for name in ("Timaru Old Firm", "Timaru New Firm"):
+        _employer(conn, profile_id, name)
+        url, text = _with_email(name)
+        pages[url] = text
+    chain = SpeculativeChain(ScriptedLLM(SpeculativeNote(body="A note about my work.")))
+
+    _run(conn, _settings(database_url, tmp_path), profile_id, _tools(pages), chain)
+
+    names = [
+        row["name"]
+        for row in conn.execute(
+            "select c.name from applications a join jobs j on j.id = a.job_id "
+            "join companies c on c.id = j.company_id where a.kind = 'speculative'"
+        )
+    ]
+    assert names == ["Timaru New Firm"]

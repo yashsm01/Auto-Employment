@@ -60,6 +60,9 @@ export default function Layout() {
             <span className="rounded-full bg-navy-light px-2 text-xs text-white">{outboxCount}</span>
           )}
         </NavLink>
+        <NavLink to="/activity" className={linkClass}>
+          Activity
+        </NavLink>
         <NavLink to="/employers" className={linkClass}>
           Nearby employers
         </NavLink>

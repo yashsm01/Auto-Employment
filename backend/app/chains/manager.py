@@ -1,6 +1,7 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from app.chains.business_types_chain import BusinessTypesChain
 from app.chains.prep_chains import ExploreChain, ExtractChain, PlanChain, WriteChain
 from app.chains.recruiter_chain import RecruiterChain
 from app.chains.resume_profile_chain import ResumeChain, ResumeProfileChain
@@ -84,3 +85,9 @@ def get_speculative_chain(settings: Settings) -> SpeculativeChain | None:
     """The AI cover note for Google Maps outreach, or None without a Claude key."""
     llm = build_claude(settings, settings.tailor_model, effort="medium")
     return SpeculativeChain(llm) if llm else None
+
+
+def get_business_types_chain(settings: Settings) -> BusinessTypesChain | None:
+    """The AI suggestion of business types from the resume, or None without a Claude key."""
+    llm = build_claude(settings, settings.scoring_model, effort="low")
+    return BusinessTypesChain(llm) if llm else None

@@ -88,3 +88,13 @@ def update_cover_note(conn: psycopg.Connection, resume_id: UUID, cover_note: str
         "where id = %s",
         (cover_note, resume_id),
     )
+
+
+def save_business_types_suggested(
+    conn: psycopg.Connection, resume_id: UUID, types: list[str]
+) -> None:
+    conn.execute(
+        "update resumes set content = content || jsonb_build_object("
+        "'business_types_suggested', %s::jsonb) where id = %s",
+        (Jsonb(types), resume_id),
+    )

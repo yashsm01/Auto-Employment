@@ -2,6 +2,8 @@
 
 import logging
 import secrets
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from uuid import UUID
 
@@ -12,10 +14,19 @@ from app.core.config import Settings
 from app.core.documents import extract_contact_details, extract_resume_text, file_suffix
 from app.core.errors import BadRequest, NotFound, ProviderError
 from app.repositories import applications_repo, events_repo, profiles_repo
+from app.schemas.job import JobDraft
 from app.schemas.resume import ProfileUpdate, ProfileView, ResumeProfile
 from app.services import lead_service
 
 logger = logging.getLogger(__name__)
+
+REOPEN_WINDOW_DAYS = 14
+
+
+@dataclass(frozen=True)
+class ProfileChanges:
+    closed_outside_areas: int = 0
+    reopened: int = 0
 
 _OFFLINE_WARNING = (
     "AI reading is not connected, so basic matching was used. Please check your titles and skills."
@@ -97,29 +108,91 @@ def _area_key(regions: list[str]) -> list[str]:
     return sorted(region.casefold() for region in regions)
 
 
-def update(conn: psycopg.Connection, profile_id: UUID, body: ProfileUpdate) -> int:
-    """Save the profile. Returns how many open applications were closed for leaving the areas."""
-    with conn.transaction():
-        before = profiles_repo.saved_regions(conn, profile_id)
-        profiles_repo.update_profile(conn, profile_id, body)
-        if not body.regions or _area_key(before) == _area_key(body.regions):
-            return 0
+def _close_outside_areas(
+    conn: psycopg.Connection, profile_id: UUID, before: list[str], regions: list[str]
+) -> int:
+    if not regions or _area_key(before) == _area_key(regions):
+        return 0
 
-        outside = [
-            row["id"]
-            for row in applications_repo.open_with_places(conn, profile_id)
-            if not lead_service.in_regions(
-                row["location"], row["region"], row["title"], row["source"], body.regions
-            )
-        ]
-        if not outside:
-            return 0
-        applications_repo.close_many(conn, outside)
-        for application_id in outside:
-            events_repo.add(
-                conn, "note", application_id=application_id, payload={"text": "Outside your areas"}
-            )
-        return len(outside)
+    outside = [
+        row["id"]
+        for row in applications_repo.open_with_places(conn, profile_id)
+        if not lead_service.in_regions(
+            row["location"], row["region"], row["title"], row["source"], regions
+        )
+    ]
+    if not outside:
+        return 0
+    applications_repo.close_many(conn, outside)
+    for application_id in outside:
+        events_repo.add(
+            conn, "note", application_id=application_id, payload={"text": "Outside your areas"}
+        )
+    return len(outside)
+
+
+def _reopen_by_score(
+    conn: psycopg.Connection,
+    profile_id: UUID,
+    old_threshold: int | None,
+    new_threshold: int,
+    now: datetime,
+) -> int:
+    """Reopen jobs the search closed only for scoring below a threshold that is now lowered."""
+    if old_threshold is None or new_threshold >= old_threshold:
+        return 0
+    context = profiles_repo.load_search_context(conn, profile_id)
+    if context is None:
+        return 0
+    _, prefs = context
+
+    reopen = []
+    # Only recent finds: an old job that was never acted on must not be emailed about now.
+    found_since = now - timedelta(days=REOPEN_WINDOW_DAYS)
+    for row in applications_repo.closed_by_score(conn, profile_id, new_threshold, found_since):
+        job = JobDraft(
+            source=row["source"],
+            external_id=row["external_id"],
+            title=row["title"],
+            company=row["company"],
+            location=row["location"] or "",
+            region=row["region"] or "",
+            salary_min=row["salary_min"],
+            salary_max=row["salary_max"],
+            closes_at=row["closes_at"],
+        )
+        if lead_service.is_wanted(job, prefs, now):
+            reopen.append(row["id"])
+    if not reopen:
+        return 0
+    applications_repo.reopen(conn, reopen)
+    for application_id in reopen:
+        events_repo.add(
+            conn,
+            "note",
+            application_id=application_id,
+            payload={"text": "Reopened: passes your new shortlist score"},
+        )
+    return len(reopen)
+
+
+def update(
+    conn: psycopg.Connection, profile_id: UUID, body: ProfileUpdate, now: datetime | None = None
+) -> ProfileChanges:
+    """Save the profile, then close jobs outside the areas and reopen jobs the new score admits."""
+    with conn.transaction():
+        before_regions = profiles_repo.saved_regions(conn, profile_id)
+        before_threshold = profiles_repo.saved_threshold(conn, profile_id)
+        profiles_repo.update_profile(conn, profile_id, body)
+        closed = _close_outside_areas(conn, profile_id, before_regions, body.regions)
+        reopened = _reopen_by_score(
+            conn,
+            profile_id,
+            before_threshold,
+            body.shortlist_threshold,
+            now or datetime.now(UTC),
+        )
+    return ProfileChanges(closed_outside_areas=closed, reopened=reopened)
 
 
 def _display_name(filename: str) -> str:

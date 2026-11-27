@@ -1,6 +1,7 @@
 import { Navigate, Route, Routes } from "react-router-dom";
 
 import Layout from "./components/Layout";
+import Activity from "./pages/Activity";
 import Employers from "./pages/Employers";
 import JobDetail from "./pages/JobDetail";
 import Pipeline from "./pages/Pipeline";
@@ -23,6 +24,7 @@ export default function App() {
         <Route path="jobs/:id/resume" element={<TailoredResume />} />
         <Route path="resumes" element={<ResumeReview />} />
         <Route path="outbox" element={<Outbox />} />
+        <Route path="activity" element={<Activity />} />
         <Route path="settings" element={<Settings />} />
         <Route path="profile" element={<Profile />} />
         <Route path="employers" element={<Employers />} />

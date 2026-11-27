@@ -3,6 +3,7 @@ from datetime import timedelta
 import pytest
 from fastapi.testclient import TestClient
 from psycopg.pq import TransactionStatus
+from psycopg.types.json import Jsonb
 
 from app.chains.manager import get_chain
 from app.core.config import Settings
@@ -153,6 +154,37 @@ def test_the_daily_limit_keeps_the_best_for_today(client, conn, settings, fakes)
     assert _status(conn, good) == "tailoring"
 
 
+def _save_profile(client, **changes) -> None:
+    profile = client.get("/profile").json()
+    keys = ("titles", "skills", "tools", "search_queries", "regions", "work_rights",
+            "salary_min", "avoid_keywords", "shortlist_threshold", "boards")
+    body = {key: profile[key] for key in keys} | changes
+    response = client.put("/profile", json=body)
+    assert response.status_code == 200
+    return response
+
+
+def test_auto_mode_approves_a_reopened_job(client, conn, settings, fakes):
+    _upload(client)
+    _save_profile(client, regions=["Auckland"], shortlist_threshold=65)
+    app_id = _shortlisted(conn, "reopen", 85)
+    # Shaped like a job the search closed for its score: only the 'found' event, no shortlist.
+    conn.execute("update applications set status = 'closed' where id = %s", (app_id,))
+    conn.execute("delete from events where application_id = %s and type <> 'found'", (app_id,))
+    conn.commit()
+    _switch_on(client)
+
+    saved = _save_profile(client, regions=["Auckland"], shortlist_threshold=55)
+    assert saved.json()["reopened"] == 1
+    conn.commit()
+    assert _status(conn, app_id) == "shortlisted"
+
+    report = _run(settings, fakes, nz_morning(1))
+
+    assert report["auto_approved"] == 1
+    assert _status(conn, app_id) == "tailoring"
+
+
 def test_auto_mode_approves_its_resume_and_emails_the_advert_address(
     client, conn, settings, fakes
 ):
@@ -276,6 +308,136 @@ def test_business_types_are_suggested_from_resume_industries(client, conn):
     view = client.get("/auto-mode").json()
     assert view["business_types"] == ["Rail"]
     assert view["business_types_suggested"] == []
+
+
+RESUME_2 = "00000000-0000-4000-8000-000000000002"
+
+
+class ScriptedTypes:
+    """A stand-in for the business types chain: answers in order, records what it was given."""
+
+    def __init__(self, *answers) -> None:
+        self.answers = list(answers)
+        self.calls: list[tuple[list[str], list[str]]] = []
+
+    def run(self, titles, skills):
+        self.calls.append((titles, skills))
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def _resume_without_industries(conn) -> None:
+    """An uploaded resume (not the example) with no industries listed."""
+    conn.execute(
+        "update resume_profiles set industries = '{}', titles = %s, skills = %s "
+        "where resume_id = %s",
+        (["ICT Support Technician", "Sandwich Artist"],
+         Jsonb([{"name": "Windows support"}, {"name": "Customer service"}]), RESUME_2),
+    )
+    conn.execute(
+        "update resumes set content = content || %s::jsonb where id = %s",
+        (Jsonb({"text": "ICT support and customer service.", "example": False}), RESUME_2),
+    )
+    conn.commit()
+
+
+def _cached(conn):
+    return conn.execute(
+        "select content -> 'business_types_suggested' as cached from resumes "
+        "where id = %s", (RESUME_2,)).fetchone()["cached"]
+
+
+def test_suggestions_come_from_titles_when_the_resume_lists_no_industries(
+        client, conn, monkeypatch):
+    _resume_without_industries(conn)
+    chain = ScriptedTypes(["IT support company", "Cafe"])
+    monkeypatch.setattr(auto_service, "get_business_types_chain", lambda settings: chain)
+
+    view = client.get("/auto-mode").json()
+
+    assert view["business_types_suggested"] == ["IT support company", "Cafe"]
+    assert chain.calls == [(["ICT Support Technician", "Sandwich Artist"],
+                            ["Windows support", "Customer service"])]
+
+
+def test_suggestions_are_cached_on_the_resume(client, conn, monkeypatch):
+    _resume_without_industries(conn)
+    chain = ScriptedTypes(["IT support company"])
+    monkeypatch.setattr(auto_service, "get_business_types_chain", lambda settings: chain)
+
+    first = client.get("/auto-mode").json()
+    second = client.get("/auto-mode").json()
+
+    assert first["business_types_suggested"] == second["business_types_suggested"] == [
+        "IT support company"]
+    assert len(chain.calls) == 1
+    assert _cached(conn) == ["IT support company"]
+
+
+def test_industries_still_come_first(client, conn, monkeypatch):
+    conn.execute(
+        "update resume_profiles set industries = %s where resume_id = %s",
+        (["Logistics"], RESUME_2))
+    conn.commit()
+    chain = ScriptedTypes(["IT support company"])
+    monkeypatch.setattr(auto_service, "get_business_types_chain", lambda settings: chain)
+
+    view = client.get("/auto-mode").json()
+
+    assert view["business_types_suggested"] == ["Logistics"]
+    assert chain.calls == []
+    assert _cached(conn) is None
+
+
+def test_no_key_means_no_suggestions(client, conn):
+    _resume_without_industries(conn)
+
+    view = client.get("/auto-mode").json()
+
+    assert view["business_types_suggested"] == []
+    assert _cached(conn) is None
+
+
+def test_an_empty_answer_is_cached_so_each_resume_is_asked_once(client, conn, monkeypatch):
+    _resume_without_industries(conn)
+    chain = ScriptedTypes([])
+    monkeypatch.setattr(auto_service, "get_business_types_chain", lambda settings: chain)
+
+    assert client.get("/auto-mode").json()["business_types_suggested"] == []
+    assert _cached(conn) == []
+
+    assert client.get("/auto-mode").json()["business_types_suggested"] == []
+    assert len(chain.calls) == 1
+
+
+def test_an_example_resume_gets_no_ai_suggestions(client, conn, monkeypatch):
+    _resume_without_industries(conn)
+    conn.execute(
+        "update resumes set content = content || '{\"example\": true}'::jsonb where id = %s",
+        (RESUME_2,))
+    conn.commit()
+    chain = ScriptedTypes(["IT support company"])
+    monkeypatch.setattr(auto_service, "get_business_types_chain", lambda settings: chain)
+
+    view = client.get("/auto-mode").json()
+
+    assert view["business_types_suggested"] == []
+    assert chain.calls == []
+    assert _cached(conn) is None
+
+
+def test_a_failed_answer_returns_nothing_and_stores_nothing(client, conn, monkeypatch):
+    _resume_without_industries(conn)
+    chain = ScriptedTypes(ProviderError("scripted", "HTTP 503"))
+    monkeypatch.setattr(auto_service, "get_business_types_chain", lambda settings: chain)
+
+    response = client.get("/auto-mode")
+
+    assert response.status_code == 200
+    assert response.json()["business_types_suggested"] == []
+    assert _cached(conn) is None
 
 
 def _employer_of(conn, app_id) -> str:

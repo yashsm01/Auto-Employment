@@ -49,7 +49,7 @@ Everything below is optional. Add keys to `backend/.env`, then restart the backe
 
 Each search lists where it looked on the Pipeline page, and every job shows its source.
 
-With a Maps key, each search finds up to 60 employers for your job titles and towns (3 Maps searches) and checks 8 saved employers' websites for open jobs. If you set business types under **Settings › Auto mode › Google Maps employers**, the searches use "{business type} in {town}" instead of your job titles, and the next run picks up where this one stopped. The business types are used even with Auto mode off. Change this with `MAX_DISCOVERY_SEARCHES_PER_RUN`, `MAX_EMPLOYER_SITES_PER_RUN` and `MAX_NEARBY_SEARCHES_PER_DAY` in `.env`. Many small employers have no careers page, so expect a few jobs per search from this source.
+With a Maps key, each search finds up to 60 employers for your job titles and towns (3 Maps searches) and checks 8 saved employers' websites for open jobs. If you set business types under **Settings › Auto mode › Google Maps employers**, the searches use "{business type} in {town}" instead of your job titles, and the next run picks up where this one stopped. The business types are used even with Auto mode off. Change this with `MAX_DISCOVERY_SEARCHES_PER_RUN`, `MAX_EMPLOYER_SITES_PER_RUN` and `MAX_NEARBY_SEARCHES_PER_DAY` in `.env`. Many small employers have no careers page, so expect a few jobs per search from this source. If you have no business types saved, the Settings page suggests some from your resume: its own industries if it lists any, otherwise a short AI suggestion from your job titles and skill names (see Google Maps employers below).
 
 To connect Gmail, turn on 2-Step Verification for your Google account, create an app password at https://myaccount.google.com/apppasswords, then set these in `.env`:
 
@@ -355,8 +355,11 @@ Everything after that follows the normal rules:
 
 **Changing your areas** closes the jobs you have found or shortlisted that are outside the new areas. Each one shows the note "Outside your areas".
 
+**Lowering the shortlist score** reopens the jobs that the search closed only because they scored below the old score, if they now pass. A job is reopened only if it still passes the search's own rules with your saved settings: not expired, no word to avoid in its title, pay not below your minimum, and inside your areas. It must also have been found in the last 14 days, so an old job is never revived. Empty areas mean all of New Zealand: only locations recognised as NZ pass, and a blank location passes only from Trade Me and Google Maps. Each one shows the note "Reopened: passes your new shortlist score", and auto mode then treats it like any other shortlisted job. Jobs closed for another reason, such as "Outside your areas", stay closed. Raising the score reopens nothing. The save says how many jobs were reopened.
+
 **Google Maps employers.** Under **Settings › Auto mode › Google Maps employers**, switch on **Email Google Maps employers automatically**. It needs Auto mode on. After each daily search, the app emails up to **New employers a day** (1 to 10, default 5) of the employers it saved from Google Maps that have no advert with you:
 - Only employers in your areas that have an address. The app looks up their website, and emails only when it publishes an email address. Employers without one are skipped, and looked at again the next day.
+- **Suggested business types.** When your resume lists no industries, the app suggests business types from your job titles and skill names, with a small AI step. Only those titles and skill names are sent, and it needs your Claude key. The answer is saved with your resume and reused. An empty answer is saved too, so each resume is asked once. Example resumes are never sent. Settings shows the suggestion only while no business types are saved.
 - Never an employer you have applied to, one that has replied or bounced, or one whose site says it takes no unsolicited applications (for example "no unsolicited applications", "no cold calls" or "no recruitment agencies").
 - Each email is an enquiry, with the subject "Enquiry about opportunities at {company} – {your name}", your cover note with your signature, your master CV attached, and the line "If you'd rather I didn't contact you again, just reply and I won't." An enquiry gets one follow-up and then closes. It never leads to a phone call.
 - A reply or a bounce stops enquiries to that employer. Cancelling a queued enquiry closes it.
@@ -374,6 +377,24 @@ Everything after that follows the normal rules:
 Auto mode needs your own uploaded resume, and it ignores example jobs. Switching it off stops new approvals, but emails already queued for adverts still go out; cancel them on the Outbox. Google Maps enquiries stop at once (see Google Maps employers above). The daily search and Google Maps outreach run for the first profile only. Each auto-approved job says "Approved by auto mode" in its Contact history. Without a Claude key, it sends your resume as it is with a short standard cover note.
 
 After updating the code, stop the backend, run `.venv\Scripts\python -m app.db.migrate` once in `backend`, then start the backend again. This adds migrations `0011_outreach.sql` (Google Maps outreach) and `0012_contacts_attempted.sql` (contact checks). Google Maps outreach and Auto mode's wait for contact details need them.
+
+## Activity page
+
+Open **Activity** in the menu, after **Outbox and follow-ups**. It lists everything the app did for you, newest first. It reads what the app already recorded, so older history shows too.
+
+- **Ranges:** Today (the New Zealand day), Last 7 days, and All.
+- **Filters:** All, Emails, WhatsApp, Follow-ups, Replies and Searches. Replies also lists bounced emails.
+- **Summary:** emails sent, follow-ups sent, replies, bounces, WhatsApp sent and WhatsApp failed. It counts the whole range, not just the filtered list.
+- **Items:**
+  - **Email:** the status (sent, queued, draft, failed, bounced or cancelled), the time, the job title and company, the address, the subject, where the job came from, where the address was found, and whether auto mode or you approved it. A failed email shows its error.
+  - **Follow-up:** the same, plus which follow-up it is.
+  - **WhatsApp:** sent, queued or failed, the message, and the error when it failed. Your own number is never shown.
+  - **Reply or bounce:** with its job.
+  - **Auto mode steps:** approved by auto mode, skipped, and notes such as "Closed" or "Outside your areas". Shown under All only.
+  - **Search:** what each source found, for example "Trade Me: not connected", how many jobs were shortlisted, and the Google Maps line.
+- **Coming up:** emails queued and when they go out, follow-ups due and when, and jobs approved but not emailed yet. Drafts are not listed there; they stay in the feed as "Draft waiting for you".
+
+Every job item links to the job's page. An address shown is one the app already holds: the employer's published one, or one you typed. The page shows the newest 200 items.
 
 ## Project docs
 
