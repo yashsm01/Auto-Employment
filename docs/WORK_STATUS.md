@@ -24,8 +24,8 @@ is meant to be used (https://www.langchain.com/langgraph). The community LangGra
 | Choose how to build it | Done: option 1, full LangGraph with saved progress (agreed with the plan) |
 | Research: LangGraph 1.x best practice | Done 2026-12-06, see the research report below |
 | Design document | Done 2026-12-06 |
-| Implementation plan | Part 1 of 5 done 2026-12-06 (foundation, with Resume as the pilot). Parts 2–5 are each planned after the part before is built |
-| Build | **Part 1 built and reviewed 2026-12-06, not committed yet** (see "Waiting on you"). "Choose which CV the app uses" (below) is also built. Next: part 2, the Agents page |
+| Implementation plan | Parts 1 and 2 done 2026-12-06. Parts 3–5 are each planned after the part before is built |
+| Build | Part 1 and "Choose which CV the app uses" (below) built, reviewed and committed in `8a5b513`. Part 2, the Agents page, built and reviewed 2026-12-06, waiting for your commit. Next: plan part 3 (Job Finder and Prep) |
 
 ## Built: choose which CV the app uses (before part 2)
 
@@ -52,7 +52,7 @@ and losing its edits.
 |------|--------|
 | Design | Done 2026-12-06: `docs/superpowers/specs/2026-12-06-choose-cv-design.md` |
 | Plan | Done 2026-12-06: `docs/superpowers/plans/2026-12-06-choose-cv.md` (3 tasks) |
-| Build | **Built and reviewed 2026-12-06, not committed yet** (see "Waiting on you") |
+| Build | Built and reviewed 2026-12-06, committed in `8a5b513` |
 
 **The five parts** (design section 9):
 1. Foundation, with Resume as the pilot: saved progress, the step log, correct run times and the steps API.
@@ -109,6 +109,7 @@ and losing its edits.
 | Clickable Agents page, "How the code works", the clickable "Your CVs" Profile page and the build progress board | https://claude.ai/artifact/ThJWa1Y5Pskc2fWSaSLAUm (private to you; made 2026-12-06, updated the same day for part 1 and choose-CV) |
 | Design | `docs/superpowers/specs/2026-12-06-langgraph-agents-design.md` |
 | Plan, part 1 | `docs/superpowers/plans/2026-12-06-agents-part-1-foundation.md` |
+| Plan, part 2: the Agents page | `docs/superpowers/plans/2026-12-06-agents-part-2-page.md` |
 | Design: choose which CV the app uses | `docs/superpowers/specs/2026-12-06-choose-cv-design.md` |
 
 ## Waiting on you
@@ -120,10 +121,11 @@ and losing its edits.
 2. Your port-8000 backend runs on system Python, which does not have `langgraph-checkpoint-postgres`.
    Restart it from the venv (`.venv\Scripts\python -m uvicorn app.main:app --reload --port 8000`)
    or install the package there yourself. Until then, tailoring CVs will fail on that backend.
-3. Commit both pieces of work. Five files hold changes from both: `ARCHITECTURE.md`,
-   `backend/app/repositories/applications_repo.py`, `backend/tests/integration/test_migrate.py`,
-   `backend/tests/integration/test_resume_agent.py` and `frontend/src/types/api.ts`. Either commit
-   everything together, or stage those files' hunks separately.
+
+**For agents part 2 (the Agents page):**
+3. No migration this time. Restart the backend from the venv (as in step 2) so it has `GET /agents`,
+   then open **Agents** in the menu, after Pipeline.
+4. Commit part 2 when you are happy with it.
 
 **From earlier work:**
 - Add `WHATSAPP_SERVICE_TOKEN` to `backend/.env`, if not done yet. Then start the WhatsApp service
@@ -132,7 +134,25 @@ and losing its edits.
 
 ## Done recently
 
-- **Choose which CV the app uses (2026-12-06, not committed yet).**
+- **Agents part 2: the Agents page, read-only (2026-12-06, not committed yet).**
+  - `GET /agents`: the five agents in workflow order (Job Finder, Resume, Outreach, Follow-up, Prep),
+    each with its planned steps and its latest run (status, times, a one-line summary, the job, the
+    step log). Also the timetable. No database change.
+  - The **Agents** page shows the timetable, the five agents with the two approval gates between them,
+    and each latest run with its steps ("AI decides" and "Code check" marked). It refreshes every 2
+    seconds while a run is going, otherwise every 30 seconds. Times are NZ time.
+  - Only Resume has a step list for now. The others show their last run and a note until parts 3–4
+    rebuild them. Pause, Run now and the manager come in part 5.
+  - Decided while building (change any you disagree with):
+    - A run still "running" past its time limit (1 hour for Job Finder, 10 minutes for Resume and Prep)
+      shows as **Failed**: "Abandoned: run did not finish", with no run time. The page only reads; the
+      database row is marked when the next run of that agent starts, as before.
+    - A retried CV run that carried on from a failed step says "Carried on from a failed run. Steps
+      already done were not repeated."
+    - "N sources failed" on Job Finder counts only job sources that failed, not scoring errors.
+  - Built task by task with a review after each, then one review of the whole part and one round of
+    fixes. Notes in `.superpowers/sdd/2026-12-06-agents-part-2-page/` (not committed).
+- **Choose which CV the app uses (2026-12-06, committed in `8a5b513`).**
   - Migration `0014_current_cv.sql`: `profiles.current_resume_id` and `current_resume_set_at`, and the
     function `current_base_resume_id`. Every lookup of "your CV" goes through it (the chosen CV,
     otherwise the newest).
@@ -142,7 +162,7 @@ and losing its edits.
     CV's details; Save is disabled while a switch is in progress.
   - Built task by task with a review after each, then one review of the whole feature and one round of
     fixes. Notes in `.superpowers/sdd/2026-12-06-choose-cv/` (not committed).
-- **Agents part 1: foundation, with Resume as the pilot (2026-12-06, not committed yet).**
+- **Agents part 1: foundation, with Resume as the pilot (2026-12-06, committed in `8a5b513`).**
   - Saved progress: LangGraph's Postgres saver (migration `0013_agents.sql`). A tailoring run that is
     cut off carries on from the failed step without paying for the AI tailoring again. Retry and
     Regenerate start fresh.

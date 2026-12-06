@@ -64,6 +64,7 @@ job-autopilot/
 │   │   │   ├── prep/            # same shape: graph.py state.py deps.py collect.py nodes/
 │   │   │   ├── runner.py        # run_graph(name, input) for lead and prep: one transaction per run
 │   │   │   ├── agent_runner.py  # AGENTS registry and run_agent(): saved progress, resumes a failed run
+│   │   │   ├── catalog.py       # The Agents page: agent order, names, step lists and run summaries
 │   │   │   ├── checkpoints.py   # open_saver(): the LangGraph Postgres saver and its state allowlist
 │   │   │   └── step_log.py      # logged_step(): logs each node as a step and commits it
 │   │   │

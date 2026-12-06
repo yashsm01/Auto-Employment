@@ -125,13 +125,16 @@ The full design will be in `docs/superpowers/specs/2026-12-06-langgraph-agents-d
 2. **Choose which CV the app uses** (added 2026-12-06). The Profile page lists your uploaded CVs and
    has a "Use this CV" button, and the whole app uses the chosen CV. Design:
    `docs/superpowers/specs/2026-12-06-choose-cv-design.md`. **Built 2026-12-06.**
-3. Agents part 2: the Agents page, read-only. **Next.**
-4. Agents part 3: Job Finder and Prep on the new runner, with their AI loops.
+3. Agents part 2: the Agents page, read-only. **Built 2026-12-06.**
+4. Agents part 3: Job Finder and Prep on the new runner, with their AI loops. **Next.**
 5. Agents part 4: Outreach and Follow-up as agents, with the contact-pages loop.
 6. Agents part 5: the manager graph, Pause and Run now, and the switch-over of the scheduler.
 
 ## Change log
 
+- 2026-12-06: Agents part 2 built: the Agents page, read-only. Only Resume shows its steps until parts
+  3–4. A run left "running" past its time limit shows as failed ("Abandoned"). Pause and Run now stay
+  in part 5. Nothing in this plan changed.
 - 2026-12-06: "Choose which CV the app uses" built. Shortlist scores already given are not recomputed
   after a switch; new searches and tailored CVs use the chosen CV. Nothing in the agents plan changed.
 - 2026-12-06: added "Choose which CV the app uses" before agents part 2. It is a small, separate piece

@@ -39,6 +39,9 @@ export default function Layout() {
         <NavLink to="/" end className={linkClass}>
           Pipeline
         </NavLink>
+        <NavLink to="/agents" className={linkClass}>
+          Agents
+        </NavLink>
         <NavLink to="/shortlist" className={linkClass}>
           Shortlist
           {count !== undefined && (

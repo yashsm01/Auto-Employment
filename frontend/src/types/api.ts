@@ -804,6 +804,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/agents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Agents Page */
+        get: operations["agents_page_agents_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/agents/runs/{run_id}/steps": {
         parameters: {
             query?: never;
@@ -908,6 +925,49 @@ export interface components {
             /** Phone */
             phone: string | null;
         };
+        /** AgentCard */
+        AgentCard: {
+            /**
+             * Name
+             * @enum {string}
+             */
+            name: "lead" | "resume" | "outreach" | "follow_up" | "prep";
+            /** Label */
+            label: string;
+            /** Steps */
+            steps: components["schemas"]["StepPlan"][];
+            latest_run: components["schemas"]["AgentRun"] | null;
+        };
+        /** AgentRun */
+        AgentRun: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "running" | "ok" | "error";
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            /** Finished At */
+            finished_at: string | null;
+            /** Summary */
+            summary: string | null;
+            /** Error */
+            error: string | null;
+            /** Job */
+            job: string | null;
+            /** Resumed */
+            resumed: boolean;
+            /** Steps */
+            steps: components["schemas"]["AgentStep"][];
+        };
         /** AgentStep */
         AgentStep: {
             /** Id */
@@ -937,6 +997,12 @@ export interface components {
             started_at: string;
             /** Finished At */
             finished_at: string | null;
+        };
+        /** AgentsView */
+        AgentsView: {
+            timetable: components["schemas"]["Timetable"];
+            /** Agents */
+            agents: components["schemas"]["AgentCard"][];
         };
         /** ApplicationDetail */
         ApplicationDetail: {
@@ -2078,6 +2144,21 @@ export interface components {
             /** Status */
             status: string;
         };
+        /**
+         * StepPlan
+         * @description A step an agent will run, shown before any run has started.
+         */
+        StepPlan: {
+            /** Node */
+            node: string;
+            /** Label */
+            label: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "step" | "ai" | "check";
+        };
         /** TailoredResume */
         TailoredResume: {
             /**
@@ -2156,6 +2237,13 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+        };
+        /** Timetable */
+        Timetable: {
+            /** Search Hour */
+            search_hour: number;
+            /** Scheduler On */
+            scheduler_on: boolean;
         };
         /** ToSendItem */
         ToSendItem: {
@@ -3877,6 +3965,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    agents_page_agents_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentsView"];
                 };
             };
         };

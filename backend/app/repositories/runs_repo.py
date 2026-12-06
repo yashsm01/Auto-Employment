@@ -7,7 +7,12 @@ from psycopg.types.json import Jsonb
 
 # A run still "running" after this long was cut off, for example by a restart.
 STALE_AFTER = {"lead": "1 hour", "resume": "10 minutes", "prep": "10 minutes"}
+DEFAULT_STALE_AFTER = "1 hour"
 ABANDONED = "Abandoned: run did not finish"
+
+
+def _stale_after(graph: str) -> str:
+    return STALE_AFTER.get(graph, DEFAULT_STALE_AFTER)
 
 
 def mark_abandoned(conn: psycopg.Connection, graph: str) -> int:
@@ -18,7 +23,7 @@ def mark_abandoned(conn: psycopg.Connection, graph: str) -> int:
         set status = 'error', error = %s, finished_at = clock_timestamp()
         where graph = %s and status = 'running' and started_at < now() - %s::interval
         """,
-        (ABANDONED, graph, STALE_AFTER.get(graph, "1 hour")),
+        (ABANDONED, graph, _stale_after(graph)),
     ).rowcount
 
 
@@ -105,3 +110,28 @@ def graph_of(conn: psycopg.Connection, run_id: UUID | str) -> str | None:
     """The graph a run belongs to, or None if there is no such run."""
     row = conn.execute("select graph from graph_runs where id = %s", (run_id,)).fetchone()
     return row["graph"] if row else None
+
+
+def latest_runs(conn: psycopg.Connection, graphs: list[str]) -> dict[str, dict[str, Any]]:
+    """The newest run of each graph, keyed by graph name, with its job and company if it has one.
+
+    `stale` is true for a run still 'running' past its graph's STALE_AFTER limit. Read only:
+    nothing is written here.
+    """
+    rows = conn.execute(
+        """
+        select distinct on (r.graph)
+            r.id, r.graph, r.status, r.error, r.output, r.started_at, r.finished_at,
+            j.title as job_title, c.name as company,
+            (r.status = 'running' and r.started_at < now()
+                - coalesce(%s::jsonb ->> r.graph, %s)::interval) as stale
+        from graph_runs r
+        left join applications a on a.id = r.application_id
+        left join jobs j on j.id = a.job_id
+        left join companies c on c.id = j.company_id
+        where r.graph = any(%s)
+        order by r.graph, r.started_at desc, r.id desc
+        """,
+        (Jsonb(STALE_AFTER), DEFAULT_STALE_AFTER, graphs),
+    ).fetchall()
+    return {row["graph"]: row for row in rows}
