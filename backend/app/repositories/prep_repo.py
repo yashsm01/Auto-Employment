@@ -89,7 +89,7 @@ def finish(
         """
         update prep_packs set
             status = 'done', error = null, content = %s, sources = %s, facts = %s,
-            notes = %s, cost_usd = %s, places_calls = %s, finished_at = now()
+            notes = %s, cost_usd = %s, places_calls = %s, finished_at = clock_timestamp()
         where id = %s
         """,
         (
@@ -101,7 +101,8 @@ def finish(
 
 def fail(conn: psycopg.Connection, pack_id: UUID | str, error: str) -> None:
     conn.execute(
-        "update prep_packs set status = 'failed', error = %s, finished_at = now() where id = %s",
+        "update prep_packs set status = 'failed', error = %s, "
+        "finished_at = clock_timestamp() where id = %s",
         (error, pack_id),
     )
 
@@ -179,7 +180,7 @@ def fail_stale(conn: psycopg.Connection, minutes: int, error: str) -> int:
     """Packs left 'running' for too long were cut off, for example by a restart."""
     return conn.execute(
         """
-        update prep_packs set status = 'failed', error = %s, finished_at = now()
+        update prep_packs set status = 'failed', error = %s, finished_at = clock_timestamp()
         where status = 'running' and started_at < now() - make_interval(mins => %s)
         """,
         (error, minutes),

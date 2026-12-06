@@ -1,4 +1,6 @@
+from datetime import datetime
 from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, Field
 
@@ -59,6 +61,16 @@ class ProfileUpdate(BaseModel):
     shortlist_threshold: int = Field(ge=0, le=100)
     boards: list[BoardEntry] = Field(max_length=50)
     contact: ContactDetails | None = None
+
+
+class ResumeChoice(BaseModel):
+    """One base CV in the list the user chooses from."""
+
+    id: UUID
+    filename: str | None
+    uploaded_at: datetime
+    titles: list[str]
+    current: bool
 
 
 class ProfileView(ProfileUpdate):

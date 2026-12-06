@@ -25,7 +25,7 @@ NEEDS_RESUME = "Upload your resume first, then build on it here."
 
 
 def _base(conn: psycopg.Connection, profile_id: UUID | str) -> dict[str, Any]:
-    base = resumes_repo.latest_base(conn, profile_id)
+    base = resumes_repo.current_base(conn, profile_id)
     if base is None or base["content"].get("example"):
         raise BadRequest(NEEDS_RESUME)
     return base

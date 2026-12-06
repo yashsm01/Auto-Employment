@@ -31,6 +31,7 @@ job-autopilot/
 │   │   ├── repositories/        # ONLY database reads/writes, one file per table group
 │   │   │   ├── jobs_repo.py  companies_repo.py  applications_repo.py
 │   │   │   ├── resumes_repo.py  outbox_repo.py  events_repo.py  runs_repo.py
+│   │   │   └── agent_steps_repo.py
 │   │   │
 │   │   ├── providers/           # ONLY external APIs. One file per provider.
 │   │   │   ├── llm/             # base.py (interface) claude.py openai.py gemini.py factory.py
@@ -59,9 +60,12 @@ job-autopilot/
 │   │   │   │   ├── routes.py    # conditional edge functions (return next node name)
 │   │   │   │   └── nodes/       # one file per node: load_resume_profile.py build_queries.py fetch_jobs.py
 │   │   │   │                    #   dedupe.py enrich.py prefilter.py score.py shortlist.py
-│   │   │   ├── resume/          # same shape: graph.py state.py routes.py nodes/
-│   │   │   ├── outreach/        # same shape
-│   │   │   └── runner.py        # run_graph(name, input): logs graph_runs row, catches errors
+│   │   │   ├── resume/          # same shape: graph.py state.py steps.py nodes/
+│   │   │   ├── prep/            # same shape: graph.py state.py deps.py collect.py nodes/
+│   │   │   ├── runner.py        # run_graph(name, input) for lead and prep: one transaction per run
+│   │   │   ├── agent_runner.py  # AGENTS registry and run_agent(): saved progress, resumes a failed run
+│   │   │   ├── checkpoints.py   # open_saver(): the LangGraph Postgres saver and its state allowlist
+│   │   │   └── step_log.py      # logged_step(): logs each node as a step and commits it
 │   │   │
 │   │   ├── api/                 # FastAPI routers. Validate input, call a service, return schema.
 │   │   │   ├── jobs.py  companies.py  applications.py  resumes.py
@@ -69,8 +73,10 @@ job-autopilot/
 │   │   │
 │   │   └── workers/
 │   │       ├── scheduler.py     # APScheduler: daily lead run, 15-min tailoring queue, 15-min outreach run
-│   │       ├── tailor_job.py    # tailors approved jobs one at a time
-│   │       └── outbox_worker.py
+│   │       ├── contacts_job.py  # looks up an employer's contact details after it is saved
+│   │       ├── outbox_job.py    # every 15 min: notice replies, queue follow-ups, send within daily limit
+│   │       ├── prep_job.py      # runs queued deep searches one at a time
+│   │       └── tailor_job.py    # tailors approved jobs one at a time
 │   │
 │   └── tests/
 │       ├── unit/                # mirrors app/: test_nodes/, test_chains/, test_services/

@@ -90,7 +90,7 @@ def _add_resume(conn, content, skills=("Python", "SQL", "Power BI"), titles=("Da
 
 
 def _terms(conn, profile_id):
-    base = resumes_repo.latest_base(conn, profile_id)
+    base = resumes_repo.current_base(conn, profile_id)
     row = conn.execute(
         "select titles, skills, tools from resume_profiles where resume_id = %s", (base["id"],)
     ).fetchone()
@@ -152,7 +152,7 @@ def test_master_cv_without_sections_or_ai_shows_the_profile_skills_and_saves_not
     assert view.sections == BaseSections(skills=["Python", "SQL", "Power BI"])
     assert view.contact.email == EMAIL
     # Display only: loading never writes the sections.
-    saved = resumes_repo.latest_base(conn, profile_id)
+    saved = resumes_repo.current_base(conn, profile_id)
     assert "sections" not in saved["content"]
 
 

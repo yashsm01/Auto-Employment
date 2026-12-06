@@ -15,7 +15,7 @@ from app.core.documents import extract_contact_details, extract_resume_text, fil
 from app.core.errors import BadRequest, NotFound, ProviderError
 from app.repositories import applications_repo, events_repo, profiles_repo
 from app.schemas.job import JobDraft
-from app.schemas.resume import ProfileUpdate, ProfileView, ResumeProfile
+from app.schemas.resume import ProfileUpdate, ProfileView, ResumeChoice, ResumeProfile
 from app.services import lead_service
 
 logger = logging.getLogger(__name__)
@@ -193,6 +193,17 @@ def update(
             now or datetime.now(UTC),
         )
     return ProfileChanges(closed_outside_areas=closed, reopened=reopened)
+
+
+def list_resumes(conn: psycopg.Connection, profile_id: UUID) -> list[ResumeChoice]:
+    return [
+        ResumeChoice(**row) for row in profiles_repo.list_base_resumes(conn, profile_id)
+    ]
+
+
+def choose_resume(conn: psycopg.Connection, profile_id: UUID, resume_id: UUID) -> None:
+    if not profiles_repo.set_current_resume(conn, profile_id, resume_id):
+        raise NotFound("CV not found")
 
 
 def _display_name(filename: str) -> str:

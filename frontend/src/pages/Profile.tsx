@@ -1,11 +1,12 @@
 import { useRef, useState, type ChangeEvent } from "react";
 
-import type { BoardEntry, ProfileUpdate, ProfileView, SkillEntry } from "../api/profile";
+import { cvName, type BoardEntry, type ProfileUpdate, type ProfileView, type SkillEntry } from "../api/profile";
 import { describeRun, type RunResponse } from "../api/runs";
 import ChipEditor from "../components/ChipEditor";
 import DeepSearchSettings from "../components/DeepSearchSettings";
 import { ErrorNotice, ExampleTag, SuccessNotice } from "../components/Notice";
-import { useProfile, useSaveProfile, useUploadResume } from "../hooks/useProfile";
+import YourCvs from "../components/YourCvs";
+import { useChooseResume, useProfile, useSaveProfile, useUploadResume } from "../hooks/useProfile";
 import { useRunSearch } from "../hooks/usePipeline";
 
 const REGIONS = ["Auckland", "Wellington", "Christchurch", "Hamilton", "Tauranga", "Dunedin", "Remote NZ"];
@@ -445,6 +446,7 @@ export default function Profile() {
   const saveMutation = useSaveProfile();
   const uploadMutation = useUploadResume();
   const searchMutation = useRunSearch();
+  const chooseMutation = useChooseResume();
   const fileInput = useRef<HTMLInputElement>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -456,7 +458,11 @@ export default function Profile() {
   if (isPending) return <p className="text-muted">Loading your profile…</p>;
   if (error) return <ErrorNotice message={error.message} />;
 
-  const busy = saveMutation.isPending || uploadMutation.isPending || searchMutation.isPending;
+  const busy =
+    saveMutation.isPending ||
+    uploadMutation.isPending ||
+    searchMutation.isPending ||
+    chooseMutation.isPending;
 
   const resetNotices = () => {
     setMessage(null);
@@ -552,6 +558,18 @@ export default function Profile() {
           {uploadMutation.isPending ? "Reading…" : "Choose resume file"}
         </button>
       </section>
+
+      <YourCvs
+        busy={busy}
+        chooseMutation={chooseMutation}
+        onChosen={(chosen) => {
+          resetNotices();
+          setFormVersion((version) => version + 1);
+          setMessage(
+            `Now using ${cvName(chosen)}. New searches and tailored CVs use this CV.`,
+          );
+        }}
+      />
 
       <ProfileForm key={formVersion} profile={data} busy={busy} onSave={handleSave} />
     </>

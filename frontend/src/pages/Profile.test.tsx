@@ -38,11 +38,27 @@ const deepSearch = () => ({
   body: { enabled: false, monthly_limit: 30, used_this_month: 0, available: true },
 });
 
+const oldCv = {
+  id: "old-id",
+  filename: "old.pdf",
+  uploaded_at: "2026-11-20T12:00:00Z",
+  titles: ["Office Administrator"],
+  current: false,
+};
+const newCv = {
+  id: "new-id",
+  filename: "resume.pdf",
+  uploaded_at: "2026-12-06T12:00:00Z",
+  titles: ["Python Developer"],
+  current: true,
+};
+
 function withProfile(initial: ProfileView, extra = {}) {
   let current = initial;
   return mockApi({
     "GET /profile": () => ({ body: current }),
     "GET /deep-search": deepSearch,
+    "GET /profile/resumes": () => ({ body: [] }),
     "PUT /profile": (body) => {
       current = { ...current, ...(body as Partial<ProfileView>) };
       return { body: current };
@@ -359,6 +375,7 @@ describe("Profile", () => {
     mockApi({
       "GET /profile": () => ({ body: profile() }),
       "GET /deep-search": deepSearch,
+      "GET /profile/resumes": () => ({ body: [] }),
       "PUT /profile": () => ({ status: 500, body: { detail: "Database down" } }),
     });
     const user = userEvent.setup();
@@ -417,5 +434,60 @@ describe("Profile", () => {
     expect(
       await screen.findByText("Reopened 2 jobs that now pass your shortlist score."),
     ).toBeInTheDocument();
+  });
+
+  it("switches to another CV and reloads the form", async () => {
+    const calls = withProfile(profile(), {
+      "GET /profile/resumes": () => ({ body: [newCv, oldCv] }),
+      "PUT /profile/resumes/old-id/current": () => ({
+        body: profile({ filename: "old.pdf", titles: ["Office Administrator"] }),
+      }),
+    });
+    const user = userEvent.setup();
+    renderPage(<Profile />);
+    await screen.findByText("resume.pdf");
+
+    await user.type(screen.getByLabelText("Add a job title"), "Unsaved Title{Enter}");
+    const other = (await screen.findByText("old.pdf")).closest("li")!;
+    await user.click(within(other).getByRole("button", { name: "Use this CV: old.pdf" }));
+
+    const form = screen.getByRole("heading", { name: "What was read" }).closest("section")!;
+    expect(await within(form).findByText("Office Administrator")).toBeInTheDocument();
+    expect(within(form).queryByText("Unsaved Title")).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Now using old.pdf. New searches and tailored CVs use this CV.",
+    );
+    expect(calls.filter((call) => call.path === "/profile/resumes")).toHaveLength(2);
+  });
+
+  it("disables Save while a CV switch is pending", async () => {
+    let finishSwitch!: (reply: { body: ProfileView }) => void;
+    const calls = withProfile(profile(), {
+      "GET /profile/resumes": () => ({ body: [newCv, oldCv] }),
+      "PUT /profile/resumes/old-id/current": () =>
+        new Promise((resolve) => {
+          finishSwitch = resolve;
+        }),
+    });
+    const user = userEvent.setup();
+    renderPage(<Profile />);
+    await screen.findByText("resume.pdf");
+
+    const other = (await screen.findByText("old.pdf")).closest("li")!;
+    await user.click(within(other).getByRole("button", { name: "Use this CV: old.pdf" }));
+    await waitFor(() => expect(calls.some((call) => call.method === "PUT")).toBe(true));
+
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Working…" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Choose resume file" })).toBeDisabled();
+
+    await act(async () => {
+      finishSwitch({ body: profile({ filename: "old.pdf", titles: ["Office Administrator"] }) });
+    });
+
+    expect(await screen.findByRole("status")).toHaveTextContent("Now using old.pdf");
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+    const form = screen.getByRole("heading", { name: "What was read" }).closest("section")!;
+    expect(await within(form).findByText("Office Administrator")).toBeInTheDocument();
   });
 });

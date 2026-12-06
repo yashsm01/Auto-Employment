@@ -1,8 +1,17 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { getProfile, saveProfile, uploadResume, type ProfileView } from "../api/profile";
+import {
+  chooseResume,
+  getProfile,
+  getResumes,
+  saveProfile,
+  uploadResume,
+  type ProfileView,
+} from "../api/profile";
 
 export const useProfile = () => useQuery({ queryKey: ["profile"], queryFn: getProfile });
+
+export const useResumes = () => useQuery({ queryKey: ["resumes"], queryFn: getResumes });
 
 export function useSaveProfile() {
   const client = useQueryClient();
@@ -22,7 +31,20 @@ export function useUploadResume() {
       await Promise.all([
         client.invalidateQueries({ queryKey: ["pipeline"] }),
         client.invalidateQueries({ queryKey: ["shortlist"] }),
+        client.invalidateQueries({ queryKey: ["resumes"] }),
       ]);
+    },
+  });
+}
+
+export function useChooseResume() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: chooseResume,
+    onSuccess: (saved: ProfileView) => {
+      client.setQueryData(["profile"], saved);
+      // Not awaited: the form must reload as soon as the switch lands.
+      void client.invalidateQueries({ queryKey: ["resumes"] });
     },
   });
 }

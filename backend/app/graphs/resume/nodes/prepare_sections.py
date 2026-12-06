@@ -1,12 +1,12 @@
-from langchain_core.runnables import RunnableConfig
+from langgraph.runtime import Runtime
 
-from app.graphs.resume.deps import get_deps
+from app.graphs.resume.deps import ResumeDeps
 from app.graphs.resume.state import ResumeState
 from app.services import resume_build_service
 
 
-def run(state: ResumeState, config: RunnableConfig) -> ResumeState:
-    deps = get_deps(config)
+def run(state: ResumeState, runtime: Runtime[ResumeDeps]) -> ResumeState:
+    deps = runtime.context
     sections = resume_build_service.ensure_sections(
         deps.conn,
         state["base_resume_id"],

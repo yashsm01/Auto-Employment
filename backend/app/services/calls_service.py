@@ -86,7 +86,7 @@ def queue_after_follow_ups(conn: psycopg.Connection, settings: Settings,
 
 def _context(conn: psycopg.Connection, call: dict[str, Any], settings: Settings) -> dict:
     profile_id = call["profile_id"]
-    base = resumes_repo.latest_base(conn, profile_id)
+    base = resumes_repo.current_base(conn, profile_id)
     contact = (base["content"].get("contact") if base else None) or {}
     context: dict[str, Any] = {
         "candidate_name": outbox_service.contact_name(conn, profile_id) or "the candidate",
@@ -223,7 +223,7 @@ def test_call(conn: psycopg.Connection, settings: Settings, dialler: Dialler | N
     """Ring the user's own phone now, to hear the agent before any employer does."""
     if not configured(settings) or dialler is None:
         raise BadRequest(NOT_SET_UP)
-    base = resumes_repo.latest_base(conn, profile_id)
+    base = resumes_repo.current_base(conn, profile_id)
     contact = (base["content"].get("contact") if base else None) or {}
     number = nz_e164(contact.get("phone"))
     if number is None:

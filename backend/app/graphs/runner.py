@@ -10,12 +10,11 @@ from app.core.errors import Conflict
 from app.graphs.lead import graph as lead_graph
 from app.graphs.lead.state import LeadState
 from app.graphs.prep import graph as prep_graph
-from app.graphs.resume import graph as resume_graph
 from app.repositories import runs_repo
 
 logger = logging.getLogger(__name__)
 
-_GRAPHS = {"lead": lead_graph.build, "resume": resume_graph.build, "prep": prep_graph.build}
+_GRAPHS = {"lead": lead_graph.build, "prep": prep_graph.build}
 _TASK_NOTE = re.compile(r"During task with name '([^']+)'")
 
 
@@ -27,7 +26,7 @@ class GraphRunResult:
     error: str | None = None
 
 
-def _failed_node(error: BaseException) -> str | None:
+def failed_node(error: BaseException) -> str | None:
     for note in getattr(error, "__notes__", []):
         match = _TASK_NOTE.search(note)
         if match:
@@ -52,15 +51,6 @@ def _summarise(state: LeadState) -> dict[str, Any]:
     }
 
 
-def _summarise_resume(state: dict[str, Any]) -> dict[str, Any]:
-    resume_id = state.get("resume_id")
-    return {
-        "resume_id": str(resume_id) if resume_id else None,
-        "ai_used": state.get("ai_used", False),
-        "notes": state.get("notes", []),
-    }
-
-
 def _summarise_prep(state: dict[str, Any]) -> dict[str, Any]:
     return {
         "pack_id": state.get("pack_id"),
@@ -70,7 +60,7 @@ def _summarise_prep(state: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-_SUMMARIES = {"lead": _summarise, "resume": _summarise_resume, "prep": _summarise_prep}
+_SUMMARIES = {"lead": _summarise, "prep": _summarise_prep}
 
 
 def run_graph(name: str, graph_input: dict[str, Any], deps: Any) -> GraphRunResult:
@@ -89,7 +79,7 @@ def run_graph(name: str, graph_input: dict[str, Any], deps: Any) -> GraphRunResu
     except Exception as error:
         logger.exception("Graph %s failed (run %s)", name, run_id)
         message = f"{type(error).__name__}: {error}"
-        runs_repo.fail(conn, run_id, message, _failed_node(error))
+        runs_repo.fail(conn, run_id, message, failed_node(error))
         conn.commit()
         return GraphRunResult(id=run_id, status="error", output={}, error=message)
 

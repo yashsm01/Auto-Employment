@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 
 from app.api import (
     activity,
+    agents,
     applications,
     auto,
     calls,
@@ -80,6 +81,7 @@ def create_app(run_scheduler: bool = False) -> FastAPI:
     app.include_router(master_cv.router)
     app.include_router(coverage.router)
     app.include_router(activity.router)
+    app.include_router(agents.router)
     return app
 
 

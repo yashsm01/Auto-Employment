@@ -5,14 +5,13 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 
-def latest_base(conn: psycopg.Connection, profile_id: UUID | str) -> dict[str, Any] | None:
+def current_base(conn: psycopg.Connection, profile_id: UUID | str) -> dict[str, Any] | None:
+    """The CV the app uses for this profile: the chosen one, otherwise the newest base CV."""
     return conn.execute(
         """
         select id, content, file_path
         from resumes
-        where profile_id = %s and kind = 'base'
-        order by created_at desc
-        limit 1
+        where id = current_base_resume_id(%s)
         """,
         (profile_id,),
     ).fetchone()

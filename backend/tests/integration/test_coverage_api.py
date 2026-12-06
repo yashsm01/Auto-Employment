@@ -225,7 +225,7 @@ def test_have_without_ai_on_a_blank_cv_writes_no_sections(client, conn):
     response = client.post("/skills/decision", json={"skill": "Kubernetes", "decision": "have"})
     assert response.json() == {"ok": True}
 
-    saved = resumes_repo.latest_base(conn, profile_id)
+    saved = resumes_repo.current_base(conn, profile_id)
     assert "sections" not in saved["content"]
     assert "Kubernetes" in skills_repo.profile_skill_names(conn, profile_id)
 

@@ -49,7 +49,7 @@ _FILE_UNSAFE = re.compile(r'[\\/:*?"<>|]+')
 
 def contact_details(conn: psycopg.Connection, profile_id: UUID | str) -> ContactDetails:
     """The user's own contact from the base resume: stored details, else read from its text."""
-    base = resumes_repo.latest_base(conn, profile_id)
+    base = resumes_repo.current_base(conn, profile_id)
     content = base["content"] if base else {}
     contact = content.get("contact")
     if contact:

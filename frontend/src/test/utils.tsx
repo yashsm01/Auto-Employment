@@ -5,7 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { vi } from "vitest";
 
 type Reply = { status?: number; body: unknown };
-type Handler = (body: unknown) => Reply;
+type Handler = (body: unknown) => Reply | Promise<Reply>;
 export type Call = { method: string; path: string; body: unknown };
 
 function readBody(init?: RequestInit): unknown {
@@ -30,7 +30,7 @@ export function mockApi(routes: Record<string, Handler>): Call[] {
           status: 404,
         });
       }
-      const reply = handler(body);
+      const reply = await handler(body);
       return new Response(JSON.stringify(reply.body), { status: reply.status ?? 200 });
     }),
   );

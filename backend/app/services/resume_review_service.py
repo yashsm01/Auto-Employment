@@ -184,7 +184,7 @@ def pdf_path(
 
 def _contact(conn: psycopg.Connection, profile_id: UUID) -> ContactDetails:
     """The same contact details the tailoring run used (from the base resume)."""
-    base = resumes_repo.latest_base(conn, profile_id)
+    base = resumes_repo.current_base(conn, profile_id)
     if base is None:
         return ContactDetails()
     content = base["content"]

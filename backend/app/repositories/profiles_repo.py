@@ -20,17 +20,15 @@ def all_profile_ids(conn: psycopg.Connection) -> list[UUID]:
 def load_search_context(
     conn: psycopg.Connection, profile_id: UUID | str
 ) -> tuple[ResumeProfile, SearchPreferences] | None:
-    """Load the newest base resume profile and the user's search preferences."""
+    """Load the current base resume profile and the user's search preferences."""
     row = conn.execute(
         """
         select p.regions, p.work_rights, p.salary_min, p.avoid_keywords, p.shortlist_threshold,
                rp.titles, rp.skills, rp.tools, rp.industries, rp.seniority, rp.search_queries
         from profiles p
-        join resumes r on r.profile_id = p.id and r.kind = 'base'
+        join resumes r on r.id = current_base_resume_id(p.id)
         join resume_profiles rp on rp.resume_id = r.id
         where p.id = %s
-        order by r.created_at desc
-        limit 1
         """,
         (profile_id,),
     ).fetchone()
@@ -62,12 +60,10 @@ def load_view_row(conn: psycopg.Connection, profile_id: UUID) -> dict[str, Any] 
                r.content, rp.titles, rp.skills, rp.tools, rp.industries, rp.seniority,
                rp.search_queries, coalesce(s.data_sources -> 'boards', '[]') as boards
         from profiles p
-        join resumes r on r.profile_id = p.id and r.kind = 'base'
+        join resumes r on r.id = current_base_resume_id(p.id)
         join resume_profiles rp on rp.resume_id = r.id
         left join settings s on s.profile_id = p.id
         where p.id = %s
-        order by r.created_at desc
-        limit 1
         """,
         (profile_id,),
     ).fetchone()
@@ -87,9 +83,7 @@ def has_example_resume(conn: psycopg.Connection, profile_id: UUID | str) -> bool
         """
         select r.content ->> 'example' = 'true' as example
         from resumes r
-        where r.profile_id = %s and r.kind = 'base'
-        order by r.created_at desc
-        limit 1
+        where r.id = current_base_resume_id(%s)
         """,
         (profile_id,),
     ).fetchone()
@@ -153,8 +147,56 @@ def add_base_resume(
         ),
     )
     conn.execute(
-        "update profiles set target_roles = %s where id = %s", (resume.titles, profile_id)
+        "update profiles set target_roles = %s, current_resume_id = %s, "
+        "current_resume_set_at = now() where id = %s",
+        (resume.titles, row["id"], profile_id),
     )
+
+
+def list_base_resumes(conn: psycopg.Connection, profile_id: UUID) -> list[dict[str, Any]]:
+    return conn.execute(
+        """
+        select r.id, r.content ->> 'filename' as filename, r.created_at as uploaded_at,
+               coalesce(rp.titles, '{}') as titles,
+               r.id = current_base_resume_id(%s) as current
+        from resumes r
+        left join resume_profiles rp on rp.resume_id = r.id
+        where r.profile_id = %s and r.kind = 'base'
+        order by r.created_at desc, r.id desc
+        """,
+        (profile_id, profile_id),
+    ).fetchall()
+
+
+def set_current_resume(conn: psycopg.Connection, profile_id: UUID, resume_id: UUID) -> bool:
+    """Make a base CV of this profile the one the app uses. False when it is not one of them.
+
+    Choosing the CV already in use writes nothing, so a cut-off run keeps going.
+    """
+    row = conn.execute(
+        """
+        select r.id, coalesce(rp.titles, '{}') as titles
+        from resumes r
+        left join resume_profiles rp on rp.resume_id = r.id
+        where r.id = %s and r.profile_id = %s and r.kind = 'base'
+        """,
+        (resume_id, profile_id),
+    ).fetchone()
+    if row is None:
+        return False
+
+    current = conn.execute(
+        "select current_base_resume_id(%s) as id", (profile_id,)
+    ).fetchone()["id"]
+    if current == resume_id:
+        return True
+
+    conn.execute(
+        "update profiles set current_resume_id = %s, current_resume_set_at = now(), "
+        "target_roles = %s where id = %s",
+        (resume_id, row["titles"], profile_id),
+    )
+    return True
 
 
 def resume_terms(conn: psycopg.Connection, resume_id: UUID) -> dict[str, Any] | None:
@@ -210,12 +252,7 @@ def update_profile(conn: psycopg.Connection, profile_id: UUID, update: ProfileUp
         """
         update resume_profiles set
             titles = %s, skills = %s, tools = %s, search_queries = %s, updated_at = now()
-        where resume_id = (
-            select id from resumes
-            where profile_id = %s and kind = 'base'
-            order by created_at desc
-            limit 1
-        )
+        where resume_id = current_base_resume_id(%s)
         """,
         (
             update.titles,
@@ -232,12 +269,7 @@ def update_profile(conn: psycopg.Connection, profile_id: UUID, update: ProfileUp
             set content = content || jsonb_build_object(
                 'contact', coalesce(content -> 'contact', '{}'::jsonb) || %s::jsonb
             )
-            where id = (
-                select id from resumes
-                where profile_id = %s and kind = 'base'
-                order by created_at desc
-                limit 1
-            )
+            where id = current_base_resume_id(%s)
             """,
             (Jsonb(update.contact.model_dump(exclude_unset=True)), profile_id),
         )

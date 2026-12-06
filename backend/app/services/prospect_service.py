@@ -273,7 +273,7 @@ def _create_up_to_cap(
     master = master_cv_service.load(conn, profile_id, None)
     sections = master.sections
     has_roles = bool(sections.roles)
-    base = resumes_repo.latest_base(conn, profile_id)
+    base = resumes_repo.current_base(conn, profile_id)
     raw_text = base["content"].get("text") or ""
     ai_contact = contact_for_text(master.contact, raw_text)
     declined = skills_repo.declined_names(conn, profile_id)

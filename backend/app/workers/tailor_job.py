@@ -9,9 +9,10 @@ from app.chains.manager import get_tailoring_chains
 from app.core.config import Settings
 from app.core.errors import Conflict
 from app.db.client import connect
+from app.graphs.agent_runner import run_agent
+from app.graphs.checkpoints import open_saver
 from app.graphs.resume.deps import ResumeDeps
-from app.graphs.runner import run_graph
-from app.repositories import applications_repo
+from app.repositories import applications_repo, runs_repo
 from app.services import notify_service
 
 logger = logging.getLogger(__name__)
@@ -43,8 +44,14 @@ def _notify_ready(conn: psycopg.Connection, settings: Settings, application_id: 
 def tailor_one(settings: Settings, application_id: str) -> None:
     """Tailor one application now, for Retry and Regenerate. Never raises."""
     try:
-        with connect(settings.database_url) as conn:
-            run_graph("resume", {"application_id": application_id}, _deps(settings, conn))
+        with connect(settings.database_url) as conn, open_saver(settings.database_url) as saver:
+            run_agent(
+                "resume",
+                {"application_id": application_id},
+                _deps(settings, conn),
+                saver,
+                fresh=True,
+            )
     except Conflict:
         logger.info("A resume is already being tailored; the queue will pick this one up")
     except Exception:
@@ -59,7 +66,9 @@ def process_tailoring_queue(settings: Settings, only_untried: bool = True) -> in
     """
     attempted: list[str] = []
     try:
-        with connect(settings.database_url) as conn:
+        with connect(settings.database_url) as conn, open_saver(settings.database_url) as saver:
+            runs_repo.mark_abandoned(conn, "resume")  # runs cut off by a restart count as failed
+            conn.commit()
             while True:
                 row = applications_repo.next_tailoring(conn, attempted, only_untried)
                 conn.commit()
@@ -68,8 +77,12 @@ def process_tailoring_queue(settings: Settings, only_untried: bool = True) -> in
                 application_id = str(row["id"])
                 attempted.append(application_id)
                 try:
-                    result = run_graph(
-                        "resume", {"application_id": application_id}, _deps(settings, conn)
+                    result = run_agent(
+                        "resume",
+                        {"application_id": application_id},
+                        _deps(settings, conn),
+                        saver,
+                        fresh=not row["resumable"],
                     )
                     if result.status == "ok":
                         _notify_ready(conn, settings, application_id)

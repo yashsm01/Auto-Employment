@@ -24,7 +24,7 @@ def load_context(conn: psycopg.Connection, application_id: str) -> dict[str, Any
     row = applications_repo.tailoring_context(conn, application_id)
     if row is None:
         raise NotFound("Application not found")
-    base = resumes_repo.latest_base(conn, row["profile_id"])
+    base = resumes_repo.current_base(conn, row["profile_id"])
     content = base["content"] if base else {}
     if not base or content.get("example") or not content.get("text"):
         raise BadRequest("Upload your resume first, on My resume profile.")

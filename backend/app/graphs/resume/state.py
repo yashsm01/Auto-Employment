@@ -21,6 +21,8 @@ class ResumeState(TypedDict, total=False):
     tailored: TailoredResume | None
     cover_note: str
     notes: list[str]
+    fact_changes: int  # unsupported changes the fact checks reverted or removed
+    ai_check_unavailable: bool
     ai_used: bool
     pdf_path: str
     resume_id: UUID

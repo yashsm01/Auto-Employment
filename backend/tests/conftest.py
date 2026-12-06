@@ -15,9 +15,11 @@ from pathlib import Path
 
 import psycopg
 import pytest
+from langgraph.checkpoint.postgres import PostgresSaver
 
 from app.db.client import connect
 from app.db.migrate import apply_migrations, apply_seed
+from app.graphs.checkpoints import open_saver
 
 REPO_ROOT = Path(__file__).parents[2]
 MIGRATIONS = REPO_ROOT / "supabase" / "migrations"
@@ -108,3 +110,9 @@ def empty_database_url(postgres_server: str) -> Iterator[str]:
 def conn(database_url: str) -> Iterator[psycopg.Connection]:
     with connect(database_url) as connection:
         yield connection
+
+
+@pytest.fixture
+def saver(database_url: str) -> Iterator[PostgresSaver]:
+    with open_saver(database_url) as checkpointer:
+        yield checkpointer

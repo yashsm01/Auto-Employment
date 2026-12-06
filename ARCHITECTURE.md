@@ -35,14 +35,21 @@ flowchart TB
 - `graph.py` contains only `StateGraph`, `add_node`, `add_edge` and `compile`.
 - Each node is one file in `nodes/`, with a `run` function.
 - Branch decisions live in `routes.py`.
-- Nodes get the database and sources from `config["configurable"]["deps"]`.
-- `graphs/runner.py` is the only way to run a graph.
+- Agents on `run_agent` get deps from `runtime.context`. Lead and prep still use `config["configurable"]["deps"]` until part 3 of the agents plan.
+- `agent_runner.run_agent` or `runner.run_graph` are the only ways to run a graph.
+- Each step commits its own work, and a failed run keeps its finished steps. Only `run_graph` (lead and prep) still wraps the whole run in one transaction.
 - `workers/lead_job.py` builds a run's dependencies for both the Run button and the daily schedule.
 
 ## Debugging a failed search
 
 1. Query the newest row: `select status, failed_node, error, output from graph_runs order by started_at desc limit 1;`
 2. `failed_node` names the file to open in `graphs/lead/nodes/`.
-3. A failed run keeps no partial data, so it is safe to run again.
+3. A failed lead run keeps no partial data, so it is safe to run again. A failed resume run keeps its finished steps and carries on from the failed one.
 4. Source failures such as `trademe: HTTP 401` appear in `output.errors` and do not fail the run.
 5. `output.ai_scored` and `output.keyword_scored` show whether AI scoring ran or fell back.
+
+## Debugging a resume agent run
+
+1. Query the newest resume run: `select id, status, error, failed_node, output from graph_runs where graph = 'resume' order by started_at desc limit 1;`
+2. List its steps in order: `select node, status, summary, error from agent_steps where run_id = '<id>' order by id;`
+3. A run marked `Abandoned: run did not finish` was cut off. The next queue run carries on from its saved progress, without tailoring again. If the run began before the last CV change (choosing a CV or uploading one), it starts fresh instead.

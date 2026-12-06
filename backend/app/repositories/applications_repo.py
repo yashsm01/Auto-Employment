@@ -4,6 +4,7 @@ from uuid import UUID
 
 import psycopg
 
+from app.repositories import runs_repo
 from app.schemas.job import ScoreResult
 
 _CARD_COLUMNS = """
@@ -251,22 +252,41 @@ def tailoring_context(conn: psycopg.Connection, application_id: str) -> dict[str
 def next_tailoring(
     conn: psycopg.Connection, skip: list[str], only_untried: bool
 ) -> dict[str, Any] | None:
-    """Untried means no resume run has started since the job was last set to tailoring."""
+    """The next job to tailor, with `resumable` when its cut-off run can carry on.
+
+    Untried means no resume run has started since the job was last set to tailoring, except a
+    run that was abandoned (cut off), which does not count as tried. `resumable` also requires
+    the run to have started after the last CV change (`profiles.current_resume_set_at`); a run
+    from before a switch or upload starts fresh instead.
+    """
     return conn.execute(
         """
-        select a.id
+        select a.id,
+               exists (
+                   select 1 from graph_runs g
+                   where g.graph = 'resume' and g.application_id = a.id
+                     and g.error = %s and g.started_at >= a.updated_at
+                     and g.started_at >= coalesce(p.current_resume_set_at, '-infinity')
+               ) as resumable
         from applications a
+        join profiles p on p.id = a.profile_id
         where a.status = 'tailoring'
           and a.id <> all(%s::uuid[])
           and (not %s or not exists (
               select 1 from graph_runs g
               where g.graph = 'resume' and g.application_id = a.id
-                and g.started_at >= a.updated_at
+                and g.error is distinct from %s and g.started_at >= a.updated_at
           ))
         order by a.updated_at, a.id
         limit 1
         """,
-        (skip, only_untried),
+        (runs_repo.ABANDONED, skip, only_untried, runs_repo.ABANDONED),
+    ).fetchone()
+
+
+def resume_state(conn: psycopg.Connection, application_id: str) -> dict[str, Any] | None:
+    return conn.execute(
+        "select status, resume_id from applications where id = %s", (application_id,)
     ).fetchone()
 
 

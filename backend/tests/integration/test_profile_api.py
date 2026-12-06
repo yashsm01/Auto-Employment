@@ -158,9 +158,16 @@ def test_saving_rejects_invalid_values(client, change):
     assert client.put("/profile", json=body).status_code == 422
 
 
-@pytest.mark.parametrize("path", ["/runs/lead", "/profile/resume"])
-def test_another_website_cannot_trigger_writes(client, path):
-    response = client.post(path, headers={"Origin": "https://evil.example"})
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("POST", "/runs/lead"),
+        ("POST", "/profile/resume"),
+        ("PUT", "/profile/resumes/00000000-0000-4000-8000-000000000002/current"),
+    ],
+)
+def test_another_website_cannot_trigger_writes(client, method, path):
+    response = client.request(method, path, headers={"Origin": "https://evil.example"})
 
     assert response.status_code == 403
 

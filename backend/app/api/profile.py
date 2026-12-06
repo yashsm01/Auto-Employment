@@ -1,8 +1,10 @@
+from uuid import UUID
+
 from fastapi import APIRouter, UploadFile
 
 from app.chains.manager import get_resume_chain
 from app.core.deps import ConnDep, ProfileIdDep, SettingsDep
-from app.schemas.resume import ProfileUpdate, ProfileView
+from app.schemas.resume import ProfileUpdate, ProfileView, ResumeChoice
 from app.services import resume_service
 
 router = APIRouter(prefix="/profile", tags=["profile"])
@@ -23,6 +25,20 @@ def save_profile(
     view.closed_outside_areas = changes.closed_outside_areas
     view.reopened = changes.reopened
     return view
+
+
+@router.get("/resumes")
+def list_resumes(conn: ConnDep, profile_id: ProfileIdDep) -> list[ResumeChoice]:
+    return resume_service.list_resumes(conn, profile_id)
+
+
+@router.put("/resumes/{resume_id}/current")
+def choose_resume(
+    resume_id: UUID, conn: ConnDep, profile_id: ProfileIdDep, settings: SettingsDep
+) -> ProfileView:
+    resume_service.choose_resume(conn, profile_id, resume_id)
+    conn.commit()
+    return resume_service.get_view(conn, profile_id, settings)
 
 
 @router.post("/resume")

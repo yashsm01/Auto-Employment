@@ -7,6 +7,19 @@ from psycopg.types.json import Jsonb
 
 # A run still "running" after this long was cut off, for example by a restart.
 STALE_AFTER = {"lead": "1 hour", "resume": "10 minutes", "prep": "10 minutes"}
+ABANDONED = "Abandoned: run did not finish"
+
+
+def mark_abandoned(conn: psycopg.Connection, graph: str) -> int:
+    """Mark runs left 'running' too long as cut off. Returns how many were marked."""
+    return conn.execute(
+        """
+        update graph_runs
+        set status = 'error', error = %s, finished_at = clock_timestamp()
+        where graph = %s and status = 'running' and started_at < now() - %s::interval
+        """,
+        (ABANDONED, graph, STALE_AFTER.get(graph, "1 hour")),
+    ).rowcount
 
 
 def start(
@@ -14,31 +27,26 @@ def start(
     graph: str,
     graph_input: dict[str, Any],
     application_id: str | None = None,
+    thread_id: str | None = None,
 ) -> UUID | None:
     """Create a running row. Returns None if this graph is already running."""
-    conn.execute(
-        """
-        update graph_runs
-        set status = 'error', error = 'Abandoned: run did not finish', finished_at = now()
-        where graph = %s and status = 'running' and started_at < now() - %s::interval
-        """,
-        (graph, STALE_AFTER.get(graph, "1 hour")),
-    )
+    mark_abandoned(conn, graph)
     row = conn.execute(
         """
-        insert into graph_runs (graph, status, input, application_id)
-        values (%s, 'running', %s, %s)
+        insert into graph_runs (graph, status, input, application_id, thread_id)
+        values (%s, 'running', %s, %s, %s)
         on conflict (graph) where status = 'running' do nothing
         returning id
         """,
-        (graph, Jsonb(graph_input), application_id),
+        (graph, Jsonb(graph_input), application_id, thread_id),
     ).fetchone()
     return row["id"] if row else None
 
 
 def finish(conn: psycopg.Connection, run_id: UUID, output: dict[str, Any]) -> None:
     conn.execute(
-        "update graph_runs set status = 'ok', output = %s, finished_at = now() where id = %s",
+        "update graph_runs set status = 'ok', output = %s, finished_at = clock_timestamp() "
+        "where id = %s",
         (Jsonb(output), run_id),
     )
 
@@ -49,7 +57,7 @@ def fail(
     conn.execute(
         """
         update graph_runs
-        set status = 'error', error = %s, failed_node = %s, finished_at = now()
+        set status = 'error', error = %s, failed_node = %s, finished_at = clock_timestamp()
         where id = %s
         """,
         (error, failed_node, run_id),
@@ -91,3 +99,9 @@ def latest_for_application(
         """,
         (graph, application_id),
     ).fetchone()
+
+
+def graph_of(conn: psycopg.Connection, run_id: UUID | str) -> str | None:
+    """The graph a run belongs to, or None if there is no such run."""
+    row = conn.execute("select graph from graph_runs where id = %s", (run_id,)).fetchone()
+    return row["graph"] if row else None

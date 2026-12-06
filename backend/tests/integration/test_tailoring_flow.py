@@ -19,6 +19,7 @@ from app.chains.tailor_chain import (
 )
 from app.core.config import Settings
 from app.core.deps import get_settings
+from app.graphs.agent_runner import run_agent
 from app.graphs.lead.deps import LeadDeps
 from app.graphs.resume.deps import ResumeDeps
 from app.graphs.resume.nodes import render_pdf
@@ -256,7 +257,7 @@ def _draft() -> TailorDraft:
     )
 
 
-def test_tailoring_with_ai_keeps_only_supported_changes(client, conn, settings):
+def test_tailoring_with_ai_keeps_only_supported_changes(client, conn, settings, saver):
     _upload_resume(client)
     application_id = _shortlist_job(conn)
     conn.execute("update applications set status = 'tailoring' where id = %s", (application_id,))
@@ -279,7 +280,7 @@ def test_tailoring_with_ai_keeps_only_supported_changes(client, conn, settings):
         now=datetime(2026, 11, 24, tzinfo=UTC),
     )
 
-    result = run_graph("resume", {"application_id": application_id}, deps)
+    result = run_agent("resume", {"application_id": application_id}, deps, saver)
 
     assert result.status == "ok"
     view = client.get(f"/applications/{application_id}/resume").json()
@@ -459,7 +460,7 @@ def test_docx_route_serves_the_word_file_for_this_profile_only(client, conn, set
     assert client.get(view["docx_url"]).status_code == 404
 
 
-def test_a_declined_skill_is_removed_from_the_cover_note_and_bullets(client, conn, settings):
+def test_a_declined_skill_is_removed_from_the_cover_note_and_bullets(client, conn, settings, saver):
     _upload_resume(client)
     application_id = _shortlist_job(conn)
     conn.execute("update applications set status = 'tailoring' where id = %s", (application_id,))
@@ -476,7 +477,7 @@ def test_a_declined_skill_is_removed_from_the_cover_note_and_bullets(client, con
     )
 
     deps = _ai_deps(conn, settings, draft)
-    result = run_graph("resume", {"application_id": application_id}, deps)
+    result = run_agent("resume", {"application_id": application_id}, deps, saver)
 
     assert result.status == "ok"
     view = client.get(f"/applications/{application_id}/resume").json()
@@ -486,7 +487,7 @@ def test_a_declined_skill_is_removed_from_the_cover_note_and_bullets(client, con
     assert view["notes"].count("Removed a mention of Looker, which you said you don't have.") == 1
 
 
-def test_review_view_includes_coverage_of_the_tailored_version(client, conn, settings):
+def test_review_view_includes_coverage_of_the_tailored_version(client, conn, settings, saver):
     _upload_resume(client)
     application_id = _shortlist_job(conn)
     conn.execute(
@@ -504,7 +505,7 @@ def test_review_view_includes_coverage_of_the_tailored_version(client, conn, set
         cover_note="Kia ora,\n\nI build data pipelines.\n\nSample Person",
     )
 
-    run_graph("resume", {"application_id": application_id}, _ai_deps(conn, settings, draft))
+    run_agent("resume", {"application_id": application_id}, _ai_deps(conn, settings, draft), saver)
 
     view = client.get(f"/applications/{application_id}/resume").json()
     statuses = {item["name"]: item["status"] for item in view["coverage"]["required"]}
@@ -512,7 +513,9 @@ def test_review_view_includes_coverage_of_the_tailored_version(client, conn, set
     assert view["coverage"]["required_text"] == "1 of 3"
 
 
-def test_a_failed_word_file_does_not_stop_the_tailored_resume(client, conn, settings, monkeypatch):
+def test_a_failed_word_file_does_not_stop_the_tailored_resume(
+    client, conn, settings, monkeypatch, saver
+):
     _upload_resume(client)
     application_id = _shortlist_job(conn)
     conn.execute("update applications set status = 'tailoring' where id = %s", (application_id,))
@@ -531,7 +534,7 @@ def test_a_failed_word_file_does_not_stop_the_tailored_resume(client, conn, sett
     )
 
     deps = _ai_deps(conn, settings, draft)
-    result = run_graph("resume", {"application_id": application_id}, deps)
+    result = run_agent("resume", {"application_id": application_id}, deps, saver)
 
     assert result.status == "ok"
     view = client.get(f"/applications/{application_id}/resume").json()
@@ -563,7 +566,9 @@ def _skeleton_cv(conn) -> None:
     conn.commit()
 
 
-def test_a_saved_cv_without_roles_is_not_used_for_the_tailored_resume(client, conn, settings):
+def test_a_saved_cv_without_roles_is_not_used_for_the_tailored_resume(
+    client, conn, settings, saver
+):
     _upload_resume(client)
     _skeleton_cv(conn)
     application_id = _shortlist_job(conn)
@@ -580,7 +585,7 @@ def test_a_saved_cv_without_roles_is_not_used_for_the_tailored_resume(client, co
         now=datetime(2026, 11, 24, tzinfo=UTC),
     )
 
-    result = run_graph("resume", {"application_id": application_id}, deps)
+    result = run_agent("resume", {"application_id": application_id}, deps, saver)
 
     assert result.status == "ok"
     assert sections_llm.calls == []  # the saved skeleton is not replaced by a fresh split
@@ -611,7 +616,9 @@ def test_review_coverage_matches_the_shortlist_when_the_cv_is_blank(client, conn
     assert view["coverage"]["required_text"] == shortlist.required_text == "1 of 3"
 
 
-def test_a_first_ai_read_without_roles_never_reaches_the_tailored_pdf(client, conn, settings):
+def test_a_first_ai_read_without_roles_never_reaches_the_tailored_pdf(
+    client, conn, settings, saver
+):
     _upload_resume(client)
     application_id = _shortlist_job(conn)
     conn.execute("update applications set status = 'tailoring' where id = %s", (application_id,))
@@ -628,7 +635,7 @@ def test_a_first_ai_read_without_roles_never_reaches_the_tailored_pdf(client, co
         now=datetime(2026, 11, 24, tzinfo=UTC),
     )
 
-    result = run_graph("resume", {"application_id": application_id}, deps)
+    result = run_agent("resume", {"application_id": application_id}, deps, saver)
 
     assert result.status == "ok"
     assert len(sections_llm.calls) == 1

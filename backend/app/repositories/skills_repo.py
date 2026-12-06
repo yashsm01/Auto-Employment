@@ -67,7 +67,7 @@ def set_decision(
 
 def profile_skill_names(conn: psycopg.Connection, profile_id: UUID | str) -> list[str]:
     """The resume profile's skills, then its tools, without repeats."""
-    base = resumes_repo.latest_base(conn, profile_id)
+    base = resumes_repo.current_base(conn, profile_id)
     terms = profiles_repo.resume_terms(conn, base["id"]) if base else None
     if terms is None:
         return []

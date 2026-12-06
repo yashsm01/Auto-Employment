@@ -135,7 +135,7 @@ def _suggested_business_types(conn: psycopg.Connection, profile_id: UUID | str,
         return usable[:MAX_BUSINESS_TYPES]
     if not _has_own_resume(conn, profile_id):
         return []
-    base = resumes_repo.latest_base(conn, profile_id)
+    base = resumes_repo.current_base(conn, profile_id)
     if base is None:
         return []
     cached = base["content"].get("business_types_suggested")
@@ -171,7 +171,7 @@ def view(conn: psycopg.Connection, profile_id: UUID | str, settings: Settings,
 
 
 def _has_own_resume(conn: psycopg.Connection, profile_id: UUID | str) -> bool:
-    base = resumes_repo.latest_base(conn, profile_id)
+    base = resumes_repo.current_base(conn, profile_id)
     content = base["content"] if base else {}
     return bool(content.get("text")) and not content.get("example")
 
