@@ -13,10 +13,12 @@ from app.core.documents import extract_contact_details
 from app.core.emails import find_emails, is_placeholder_email, is_valid_email
 from app.core.errors import BadRequest, Conflict, NotFound
 from app.core.phones import nz_e164
+from app.core.whatsapp_invite import employer_subject, invited_in_from_subject
 from app.core.workdays import add_working_days, nz_day_start, nz_today
 from app.repositories import calls_repo, events_repo, outbox_repo, resumes_repo
 from app.schemas.outbox import (
     DoneItem,
+    EmployerWhatsApp,
     FollowUpSettings,
     OutboxItem,
     OutboxView,
@@ -36,6 +38,7 @@ FOLLOW_UP_WORKING_DAYS = 5
 # Speculative enquiries get one follow-up; adverts get two.
 _MAX_FOLLOW_UPS = {"advert": 2, "speculative": 1}
 STOP_LINE = "If you'd rather I didn't contact you again, just reply and I won't."
+CV_ATTACHED_LINE = "My CV is attached."
 CANCELLED_BY = {
     "replied": "Cancelled: the employer replied.",
     "closed": "Cancelled: you closed the job.",
@@ -188,6 +191,54 @@ def _application(conn, profile_id, application_id) -> dict[str, Any]:
     return row
 
 
+def _email_parts(conn: psycopg.Connection, profile_id: UUID | str, row: dict[str, Any],
+                 settings: Settings) -> tuple[str, str, Path, str]:
+    """The subject, body, PDF and attachment name of an application's email (or WhatsApp CV)."""
+    pdf = resume_review_service.pdf_path(conn, profile_id, row["resume_id"], settings.upload_dir)
+    resume = resumes_repo.get_tailored(conn, profile_id, row["resume_id"])
+    contact = contact_details(conn, profile_id)
+    cover = resume["content"].get("cover_note") or ""
+    if row["kind"] == "speculative":
+        return (speculative_subject(row["company"], contact.name),
+                speculative_body(cover, contact), pdf,
+                speculative_attachment_name(contact.name))
+    return (subject_for(row["title"], contact.name), sign_cover_note(cover, contact), pdf,
+            attachment_name(row["title"], contact.name))
+
+
+def queue_employer_whatsapp(
+    conn: psycopg.Connection,
+    profile_id: UUID | str,
+    application_id: UUID | str,
+    number: str,
+    invited_in: str,
+    settings: Settings,
+    now: datetime,
+) -> None:
+    """Queues the cover note and CV for an employer that invited WhatsApp applications. The
+    subject records where it was invited ("the advert" or "their website")."""
+    with conn.transaction():
+        row = _application(conn, profile_id, application_id)
+        if row["resume_id"] is None:
+            raise Conflict("This job has no tailored resume yet.")
+        _subject, body, pdf, file_name = _email_parts(conn, profile_id, row, settings)
+        outbox_repo.queue(
+            conn,
+            application_id=application_id,
+            kind="application",
+            to=number,
+            subject=employer_subject(invited_in),
+            body=f"{body}\n\n{CV_ATTACHED_LINE}",
+            attachment_path=pdf,
+            attachment_name=file_name,
+            reply_to_message_id=None,
+            scheduled_at=now,
+            channel="whatsapp",
+        )
+        events_repo.add(conn, "note", application_id=application_id,
+                        payload={"text": f"WhatsApp queued to {row['company']} ({number})"})
+
+
 def queue_email(
     conn: psycopg.Connection,
     profile_id: UUID | str,
@@ -209,19 +260,7 @@ def queue_email(
             raise Conflict("This application is already queued or applied for.")
         if row["resume_id"] is None:
             raise Conflict("This job has no tailored resume yet.")
-        pdf = resume_review_service.pdf_path(conn, profile_id, row["resume_id"],
-                                             settings.upload_dir)
-        resume = resumes_repo.get_tailored(conn, profile_id, row["resume_id"])
-        contact = contact_details(conn, profile_id)
-        cover = resume["content"].get("cover_note") or ""
-        if row["kind"] == "speculative":
-            subject = speculative_subject(row["company"], contact.name)
-            body = speculative_body(cover, contact)
-            file_name = speculative_attachment_name(contact.name)
-        else:
-            subject = subject_for(row["title"], contact.name)
-            body = sign_cover_note(cover, contact)
-            file_name = attachment_name(row["title"], contact.name)
+        subject, body, pdf, file_name = _email_parts(conn, profile_id, row, settings)
         outbox_repo.queue(
             conn,
             application_id=application_id,
@@ -352,19 +391,34 @@ def save_daily_limit(conn: psycopg.Connection, profile_id: UUID | str, limit: in
     outbox_repo.set_daily_limit(conn, profile_id, limit)
 
 
-def _item(row: dict[str, Any]) -> OutboxItem:
+def _employer_whatsapp(row: dict[str, Any] | None) -> EmployerWhatsApp | None:
+    """The employer WhatsApp of an application, as its card shows it. None when there is none."""
+    if row is None:
+        return None
+    return EmployerWhatsApp(
+        status=row["status"], to=row["to_address"],
+        invited_in=invited_in_from_subject(row["subject"]), error=row["error"],
+    )
+
+
+def _item(row: dict[str, Any], employer: dict[UUID, dict[str, Any]]) -> OutboxItem:
     return OutboxItem(
         id=row["id"], application_id=row["application_id"], title=row["title"],
         company=row["company"], kind=row["kind"],
         application_kind=row["application_kind"], to=row["to_address"],
         subject=row["subject"] or "", scheduled_at=row["scheduled_at"],
         attempts=row["attempts"], error=row["error"],
+        employer_whatsapp=_employer_whatsapp(employer.get(row["application_id"])),
     )
 
 
 def view(conn: psycopg.Connection, profile_id: UUID | str, settings: Settings,
          now: datetime) -> OutboxView:
     today = nz_today(now)
+    from app.services.calls_service import latest_calls
+
+    calls = latest_calls(conn)
+    employer = outbox_repo.employer_whatsapp_by_application(conn, profile_id)
     to_send = [
         ToSendItem(
             application_id=row["id"], title=row["title"], company=row["company"],
@@ -372,16 +426,14 @@ def view(conn: psycopg.Connection, profile_id: UUID | str, settings: Settings,
             suggested_to=suggested_address(conn, row), job_url=safe_url(row["url"]),
             pdf_url=f"/resumes/{row['resume_id']}/pdf" if row["resume_id"] else None,
             cover_note=row["cover_note"],
+            employer_whatsapp=_employer_whatsapp(employer.get(row["id"])),
         )
         for row in outbox_repo.to_send_rows(conn, profile_id)
     ]
-    from app.services.calls_service import latest_calls
-
-    calls = latest_calls(conn)
     waiting = [
         WaitingItem(
             application_id=row["id"], title=row["title"], company=row["company"],
-            apply_method=row["apply_method"] or "manual",
+            apply_method=row["apply_method"],
             application_kind=row["application_kind"], to=row["to_address"],
             applied_at=row["applied_at"], follow_ups=row["follow_ups"],
             next_follow_up=row["next_follow_up"],
@@ -391,6 +443,7 @@ def view(conn: psycopg.Connection, profile_id: UUID | str, settings: Settings,
             captured_email=(calls.get(str(row["id"]), {}).get("extracted") or {}).get(
                 "captured_email"
             ),
+            employer_whatsapp=_employer_whatsapp(employer.get(row["id"])),
         )
         for row in outbox_repo.waiting_rows(conn, profile_id)
     ]
@@ -400,10 +453,10 @@ def view(conn: psycopg.Connection, profile_id: UUID | str, settings: Settings,
         daily_limit=outbox_repo.daily_limit(conn, profile_id),
         sent_today=outbox_repo.sent_since(conn, profile_id, nz_day_start(now)),
         to_send=to_send,
-        queued=[_item(r) for r in outbox_repo.outbox_rows(conn, profile_id, "queued")],
-        failed=[_item(r) for r in outbox_repo.outbox_rows(conn, profile_id, "failed")],
+        queued=[_item(r, employer) for r in outbox_repo.outbox_rows(conn, profile_id, "queued")],
+        failed=[_item(r, employer) for r in outbox_repo.outbox_rows(conn, profile_id, "failed")],
         waiting=waiting,
-        drafts=[_item(r) for r in outbox_repo.outbox_rows(conn, profile_id, "draft")],
+        drafts=[_item(r, employer) for r in outbox_repo.outbox_rows(conn, profile_id, "draft")],
         replied=[
             DoneItem(application_id=r["id"], title=r["title"], company=r["company"],
                      status=r["status"], updated_at=r["updated_at"])

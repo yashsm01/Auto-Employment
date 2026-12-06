@@ -1,4 +1,5 @@
-"""WhatsApp updates to the user only. Nothing is ever sent to employers on WhatsApp."""
+"""WhatsApp updates to the user. Employer WhatsApp messages are queued and sent by the outbox,
+not here."""
 
 import logging
 from datetime import date, datetime, time, timedelta
@@ -92,7 +93,7 @@ def daily_summary(conn: psycopg.Connection, profile_id: UUID | str, day: date) -
                    as speculative,
                count(*) filter (where o.kind = 'follow_up') as follow_ups
         from outbox o join applications a on a.id = o.application_id
-        where a.profile_id = %s and o.sent_at >= %s and o.sent_at < %s
+        where a.profile_id = %s and o.channel = 'email' and o.sent_at >= %s and o.sent_at < %s
         """,
         (profile_id, start, end),
     ).fetchone()

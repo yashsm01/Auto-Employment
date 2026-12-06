@@ -10,7 +10,7 @@ from app.core.config import Settings
 from app.core.deps import get_contact_tools, get_settings
 from app.core.errors import ProviderError
 from app.main import create_app
-from app.repositories import companies_repo, outreach_repo, profiles_repo
+from app.repositories import companies_repo, events_repo, outreach_repo, profiles_repo
 from app.services import contact_service, employer_service
 from app.services.contact_service import ContactTools
 from tests.factories import NOW
@@ -388,3 +388,107 @@ def test_a_refused_site_still_needs_research(conn):
 
     assert [row["id"] for row in found] == [company_id]
 
+
+
+def test_whatsapp_numbers_list_only_nz_mobiles(conn, settings):
+    company_id = _company(conn, "Example Ltd", HOME)
+    reader = FakeReader({
+        HOME: HOME_TEXT,
+        CONTACT: "Contact us. Email info@example.co.nz or call 021 555 0101.",
+        CAREERS: "Apply to careers@example.co.nz.",
+    })
+    contact_service.lookup(conn, company_id, ContactTools(reader=reader, recruiter=None), NOW)
+    conn.commit()
+    advert = (
+        "Build services in Python. Contact Jane Doe, Team Lead, jane.doe@example.co.nz "
+        "or 022 555 0102 to apply."
+    )
+    app_id = _application(conn, company_id, description=advert, title="Python Developer")
+
+    with _client(settings) as client:
+        row = _row(client, app_id)
+
+    assert row["whatsapp_numbers"] == [
+        {"number": "+64215550101", "label": "Company phone"},
+        {"number": "+64225550102", "label": "Jane Doe"},
+    ]
+
+
+def test_whatsapp_numbers_skip_landlines(conn, settings):
+    company_id = _company(conn, "Example Ltd", HOME)
+    reader = FakeReader({
+        HOME: HOME_TEXT,
+        CONTACT: CONTACT_TEXT,
+        CAREERS: "Apply to careers@example.co.nz.",
+    })
+    contact_service.lookup(conn, company_id, ContactTools(reader=reader, recruiter=None), NOW)
+    conn.commit()
+    app_id = _application(
+        conn, company_id, description="Build services. Contact Jane Doe, Team Lead, "
+        "jane.doe@example.co.nz or 03 688 1234 to apply.",
+    )
+
+    with _client(settings) as client:
+        row = _row(client, app_id)
+
+    assert row["phone"] == "03-688 1234"
+    assert row["whatsapp_numbers"] == []
+
+
+def test_whatsapp_opened_records_an_event(conn, settings):
+    company_id = _company(conn, "Example Ltd", HOME)
+    app_id = _application(conn, company_id)
+
+    with _client(settings) as client:
+        response = client.post(
+            f"/applications/{app_id}/whatsapp-opened", json={"number": "+64215550101"}
+        )
+
+    assert response.status_code == 200
+    notes = [e for e in events_repo.for_application(conn, app_id) if e["type"] == "note"]
+    assert [e["payload"] for e in notes] == [
+        {"text": "You opened WhatsApp to message Example Ltd (+64215550101)"}
+    ]
+
+
+def test_whatsapp_opened_rejects_a_landline(conn, settings):
+    company_id = _company(conn, "Example Ltd", HOME)
+    app_id = _application(conn, company_id)
+
+    with _client(settings) as client:
+        response = client.post(
+            f"/applications/{app_id}/whatsapp-opened", json={"number": "+6436881234"}
+        )
+
+    assert response.status_code == 400
+    assert events_repo.for_application(conn, app_id) == []
+
+
+def test_whatsapp_opened_rejects_a_non_nz_number(conn, settings):
+    company_id = _company(conn, "Example Ltd", HOME)
+    app_id = _application(conn, company_id)
+
+    with _client(settings) as client:
+        response = client.post(
+            f"/applications/{app_id}/whatsapp-opened", json={"number": "+61412555101"}
+        )
+
+    assert response.status_code == 400
+    assert events_repo.for_application(conn, app_id) == []
+
+
+def test_whatsapp_opened_is_not_found_for_another_profile(conn, settings):
+    other = conn.execute(
+        "insert into profiles (full_name) values ('Other Person') returning id"
+    ).fetchone()["id"]
+    conn.commit()
+    company_id = _company(conn, "Other Ltd", HOME)
+    other_app = _application(conn, company_id, profile_id=other)
+
+    with _client(settings) as client:
+        response = client.post(
+            f"/applications/{other_app}/whatsapp-opened", json={"number": "+64215550101"}
+        )
+
+    assert response.status_code == 404
+    assert events_repo.for_application(conn, other_app) == []

@@ -16,19 +16,67 @@ import {
   type WaitingItem,
 } from "../api/outbox";
 import { sendAfterCall } from "../api/settings";
-import OutboxContacts from "../components/OutboxContacts";
+import { ChannelIcon } from "../components/ChannelIcon";
 import { ErrorNotice, InfoNotice } from "../components/Notice";
+import OutboxContacts from "../components/OutboxContacts";
+import { type ChipTone, StatusChip } from "../components/StatusChip";
 import { useOutbox, useOutboxAction } from "../hooks/useOutbox";
 
 const dateFormat = new Intl.DateTimeFormat("en-NZ", { dateStyle: "medium" });
 const timeFormat = new Intl.DateTimeFormat("en-NZ", { dateStyle: "medium", timeStyle: "short" });
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
+function Section({
+  title,
+  count,
+  empty,
+  children,
+}: {
+  title: string;
+  count: number;
+  empty: string;
+  children: ReactNode;
+}) {
   return (
     <section aria-label={title} className="flex flex-col gap-3">
       <h2 className="m-0 font-display text-lg font-bold">{title}</h2>
-      {children}
+      {count === 0 ? <p className="m-0 text-sm text-muted">{empty}</p> : children}
     </section>
+  );
+}
+
+const EMPLOYER_WHATSAPP_TONE: Record<string, ChipTone> = {
+  queued: "warn",
+  sent: "ok",
+  failed: "bad",
+  cancelled: "neutral",
+};
+
+/**
+ * The channel chips for a card: the channel the application went by (none when only the employer
+ * WhatsApp went out), and the employer WhatsApp when one was queued, sent, failed or cancelled.
+ */
+function ChannelChips({
+  channel,
+  employerWhatsApp,
+}: {
+  channel: "Email" | "Job site" | null;
+  employerWhatsApp: { status: string } | null | undefined;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      {channel && (
+        <StatusChip tone="neutral">
+          <ChannelIcon channel="envelope" />
+          {channel}
+        </StatusChip>
+      )}
+      {employerWhatsApp && (
+        <StatusChip tone={EMPLOYER_WHATSAPP_TONE[employerWhatsApp.status] ?? "neutral"}>
+          <ChannelIcon channel="chat" />
+          WhatsApp to employer
+        </StatusChip>
+      )}
+    </div>
   );
 }
 
@@ -58,6 +106,8 @@ function ReadyItem({ item }: { item: ToSendItem }) {
   const applied = useOutboxAction(() => markApplied(item.application_id));
   const inputId = `send-to-${item.application_id}`;
   const busy = queue.isPending || applied.isPending;
+  const whatsapp = item.employer_whatsapp;
+  const whatsappQueued = whatsapp?.status === "queued";
 
   return (
     <article aria-label={`${item.title} at ${item.company}`} className="card flex flex-col gap-3">
@@ -65,6 +115,17 @@ function ReadyItem({ item }: { item: ToSendItem }) {
         <JobHeading title={item.title} company={item.company} id={item.application_id} />
         <SpeculativeTag kind={item.application_kind} />
       </div>
+      <ChannelChips channel="Email" employerWhatsApp={whatsapp} />
+      {whatsappQueued && (
+        <p className="m-0 text-sm">
+          A WhatsApp with your CV is about to go to <b>{whatsapp.to ?? "the employer"}</b>.
+        </p>
+      )}
+      {whatsapp && (whatsapp.status === "failed" || whatsapp.status === "cancelled") && (
+        <p className={`m-0 text-sm ${whatsapp.status === "failed" ? "text-bad" : "text-muted"}`}>
+          WhatsApp to the employer {whatsapp.status}. {whatsapp.error}
+        </p>
+      )}
       <div className="flex flex-wrap items-end gap-3">
         <div className="flex min-w-[240px] flex-1 flex-col gap-1.5">
           <label className="label" htmlFor={inputId}>
@@ -91,7 +152,7 @@ function ReadyItem({ item }: { item: ToSendItem }) {
           I applied on the job site
         </button>
       </div>
-      {!item.suggested_to && (
+      {!item.suggested_to && !whatsappQueued && (
         <p className="m-0 text-[13px] text-muted">
           The advert has no email address. Apply on the job site with the PDF and cover note,
           then press "I applied on the job site", or type an address you found.
@@ -132,7 +193,11 @@ function EmailItem({ item, failed }: { item: OutboxItem; failed: boolean }) {
         <JobHeading title={item.title} company={item.company} id={item.application_id} />
         <SpeculativeTag kind={item.application_kind} />
       </div>
-      <span className="text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <ChannelChips channel="Email" employerWhatsApp={item.employer_whatsapp} />
+        <StatusChip tone={failed ? "bad" : "warn"}>{failed ? "Failed" : "Queued"}</StatusChip>
+      </div>
+      <span className="break-words text-sm">
         {item.kind === "follow_up" ? "Follow-up" : "Application"} to <b>{item.to}</b> ·{" "}
         {item.subject}
       </span>
@@ -169,8 +234,12 @@ function DraftItem({ item }: { item: OutboxItem }) {
     <article aria-label={`${item.subject} to ${item.to}`} className="card flex flex-col gap-2">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <JobHeading title={item.title} company={item.company} id={item.application_id} />
-        <SpeculativeTag kind={item.application_kind} />
+        <div className="flex flex-wrap items-center gap-2">
+          <SpeculativeTag kind={item.application_kind} />
+          <StatusChip tone="warn">Waiting for you</StatusChip>
+        </div>
       </div>
+      <ChannelChips channel="Email" employerWhatsApp={item.employer_whatsapp} />
       <span className="text-sm">
         Follow-up to <b>{item.to}</b> · {item.subject}
       </span>
@@ -203,17 +272,23 @@ function WaitingRow({ item }: { item: WaitingItem }) {
         <JobHeading title={item.title} company={item.company} id={item.application_id} />
         <div className="flex flex-wrap items-center gap-2">
           <SpeculativeTag kind={item.application_kind} />
-          {item.follow_up_due && (
-          <span className="rounded-full bg-warn-soft px-2.5 py-0.5 text-xs font-semibold text-warn">
-            Follow-up due
-          </span>
-        )}
+          {item.follow_up_due ? (
+            <StatusChip tone="warn">Follow-up due</StatusChip>
+          ) : (
+            <StatusChip tone="neutral">Waiting for a reply</StatusChip>
+          )}
         </div>
       </div>
-      <span className="text-sm">
-        {item.apply_method === "email"
-          ? `Emailed to ${item.to} on ${applied}`
-          : `Applied on the job site on ${applied}`}
+      <ChannelChips
+        channel={
+          item.apply_method === "email" ? "Email" : item.apply_method === null ? null : "Job site"
+        }
+        employerWhatsApp={item.employer_whatsapp}
+      />
+      <span className="break-words text-sm">
+        {item.apply_method === "email" && `Emailed to ${item.to} on ${applied}`}
+        {item.apply_method === null && `Sent by WhatsApp to the employer on ${applied}`}
+        {item.apply_method === "manual" && `Applied on the job site on ${applied}`}
         {item.follow_ups > 0 && ` · ${item.follow_ups} follow-up${item.follow_ups > 1 ? "s" : ""}`}
       </span>
       {item.next_follow_up && !item.follow_up_due && (
@@ -322,52 +397,45 @@ export default function Outbox() {
       )}
       <DailyLimit key={data.daily_limit} limit={data.daily_limit} sent={data.sent_today} />
 
-      {empty && (
+      {empty ? (
         <p className="card m-0 text-muted">
           Nothing to send yet. Approve a tailored resume on Resume review to start.
         </p>
-      )}
-      {data.to_send.length > 0 && (
-        <Section title="Ready to apply">
-          {data.to_send.map((item) => (
-            <ReadyItem key={item.application_id} item={item} />
-          ))}
-        </Section>
-      )}
-      {data.queued.length > 0 && (
-        <Section title="Queued">
-          {data.queued.map((item) => (
-            <EmailItem key={item.id} item={item} failed={false} />
-          ))}
-        </Section>
-      )}
-      {data.failed.length > 0 && (
-        <Section title="Failed">
-          {data.failed.map((item) => (
-            <EmailItem key={item.id} item={item} failed />
-          ))}
-        </Section>
-      )}
-      {data.drafts.length > 0 && (
-        <Section title="Follow-ups waiting for you">
-          <p className="m-0 text-[13px] text-muted">
-            Send queues this follow-up now. Skip stops follow-ups for this job.
-          </p>
-          {data.drafts.map((item) => (
-            <DraftItem key={item.id} item={item} />
-          ))}
-        </Section>
-      )}
-      {data.waiting.length > 0 && (
-        <Section title="Waiting for a reply">
-          {data.waiting.map((item) => (
-            <WaitingRow key={item.application_id} item={item} />
-          ))}
-        </Section>
+      ) : (
+        <>
+          <Section title="Ready to apply" count={data.to_send.length} empty="No applications are approved and waiting for you.">
+            {data.to_send.map((item) => (
+              <ReadyItem key={item.application_id} item={item} />
+            ))}
+          </Section>
+          <Section title="Queued" count={data.queued.length} empty="No emails are queued.">
+            {data.queued.map((item) => (
+              <EmailItem key={item.id} item={item} failed={false} />
+            ))}
+          </Section>
+          <Section title="Failed" count={data.failed.length} empty="Nothing has failed.">
+            {data.failed.map((item) => (
+              <EmailItem key={item.id} item={item} failed />
+            ))}
+          </Section>
+          <Section title="Follow-ups waiting for you" count={data.drafts.length} empty="No follow-ups are waiting for you.">
+            <p className="m-0 text-[13px] text-muted">
+              Send queues this follow-up now. Skip stops follow-ups for this job.
+            </p>
+            {data.drafts.map((item) => (
+              <DraftItem key={item.id} item={item} />
+            ))}
+          </Section>
+          <Section title="Waiting for a reply" count={data.waiting.length} empty="Nothing is waiting for a reply.">
+            {data.waiting.map((item) => (
+              <WaitingRow key={item.application_id} item={item} />
+            ))}
+          </Section>
+        </>
       )}
       <OutboxContacts />
-      {data.replied.length > 0 && (
-        <Section title="Replied">
+      {(!empty || data.replied.length > 0) && (
+        <Section title="Replied" count={data.replied.length} empty="No replies yet.">
           <ul className="m-0 flex flex-col gap-1.5 pl-5 text-sm">
             {data.replied.map((item) => (
               <li key={item.application_id}>

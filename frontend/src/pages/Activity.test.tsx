@@ -16,6 +16,7 @@ function view(overrides: Partial<ActivityView> = {}): ActivityView {
       bounces: 0,
       whatsapp_sent: 0,
       whatsapp_failed: 0,
+      whatsapp_to_employers: 0,
     },
     coming_up: { queued: [], follow_ups_due: [], waiting_for_email: [] },
     ...overrides,
@@ -79,7 +80,102 @@ describe("Activity", () => {
     expect(screen.getByText("job from: Trade Me")).toBeInTheDocument();
     expect(screen.getByText("email found in: the advert")).toBeInTheDocument();
     expect(screen.getByText("sent by Auto mode")).toBeInTheDocument();
-    expect(screen.getByText("Today: 1 email sent · 0 follow-ups · 0 replies · 0 bounces · 0 WhatsApp sent · 0 WhatsApp failed")).toBeInTheDocument();
+  });
+
+  it("shows the day's figures as tiles, zero included", async () => {
+    mockApi({
+      "GET /activity": () => ({
+        body: view({
+          summary: {
+            emails_sent: 3,
+            follow_ups_sent: 1,
+            replies: 0,
+            bounces: 0,
+            whatsapp_sent: 2,
+            whatsapp_failed: 1,
+            whatsapp_to_employers: 4,
+          },
+        }),
+      }),
+    });
+    renderPage(<Activity />, "/activity");
+
+    const summary = await screen.findByRole("region", { name: "Summary" });
+    const tileValue = (label: string) =>
+      within(within(summary).getByText(label).parentElement!).getByText(/^\d+$/).textContent;
+    expect(tileValue("Emails sent")).toBe("3");
+    expect(tileValue("Follow-ups")).toBe("1");
+    expect(tileValue("Replies")).toBe("0");
+    expect(tileValue("Bounces")).toBe("0");
+    expect(tileValue("WhatsApp to you")).toBe("2");
+    expect(tileValue("WhatsApp to employers")).toBe("4");
+    expect(tileValue("Failed")).toBe("1");
+  });
+
+  it("gives each item a channel icon and a coloured status chip", async () => {
+    mockApi({
+      "GET /activity": () => ({
+        body: view({
+          items: [
+            emailItem,
+            { ...emailItem, status: "queued", at: "2026-11-28T09:20:00Z" },
+            { ...emailItem, status: "bounced", at: "2026-11-28T09:15:00Z" },
+            { ...emailItem, status: "cancelled", at: "2026-11-28T09:10:00Z" },
+            whatsappFailed,
+          ],
+        }),
+      }),
+    });
+    renderPage(<Activity />, "/activity");
+
+    expect(await screen.findByText("Email sent")).toHaveClass("text-ok");
+    expect(screen.getByText("Email queued")).toHaveClass("text-warn");
+    expect(screen.getByText("Bounced")).toHaveClass("text-bad");
+    expect(screen.getByText("Cancelled")).toHaveClass("text-slate");
+    expect(screen.getByText("WhatsApp failed")).toHaveClass("text-bad");
+
+    const icons = Array.from(document.querySelectorAll("[data-icon]"));
+    expect(icons.filter((icon) => icon.getAttribute("data-icon") === "envelope")).toHaveLength(4);
+    expect(icons.filter((icon) => icon.getAttribute("data-icon") === "chat")).toHaveLength(1);
+    for (const icon of icons) expect(icon).toHaveAttribute("aria-hidden", "true");
+  });
+
+  it("reads WhatsApp messages to employers with where they were invited", async () => {
+    mockApi({
+      "GET /activity": () => ({
+        body: view({
+          items: [
+            {
+              ...whatsappFailed,
+              kind: "whatsapp_employer",
+              status: "sent",
+              error: null,
+              text: null,
+              to: "+64215550101",
+              invited_in: "the advert",
+            },
+            {
+              ...whatsappFailed,
+              kind: "whatsapp_employer",
+              status: "queued",
+              error: null,
+              text: null,
+              to: "+64225550102",
+              invited_in: "their website",
+              at: "2026-11-28T09:40:00Z",
+            },
+          ],
+        }),
+      }),
+    });
+    renderPage(<Activity />, "/activity");
+
+    const sent = await screen.findByText("WhatsApp sent to employer");
+    expect(sent).toHaveClass("text-ok");
+    expect(screen.getByText("invited in: the advert")).toBeInTheDocument();
+    expect(screen.getByText("to +64215550101")).toBeInTheDocument();
+    expect(screen.getByText("WhatsApp to employer waiting")).toHaveClass("text-warn");
+    expect(screen.getByText("invited in: their website")).toBeInTheDocument();
   });
 
   it("shows failed WhatsApp updates with the reason", async () => {

@@ -342,3 +342,217 @@ describe("Outbox", () => {
     expect(within(item).getByText("Speculative")).toBeInTheDocument();
   });
 });
+
+describe("Outbox cards and sections", () => {
+  const email = {
+    id: "o1",
+    application_id: "a1",
+    title: "Data Engineer",
+    company: "Example Freight Tech",
+    kind: "application" as const,
+    application_kind: "advert" as const,
+    to: "jobs@example.co.nz",
+    subject: "Application for Data Engineer",
+    scheduled_at: "2026-11-25T08:00:00Z",
+    attempts: 0,
+    error: null,
+    employer_whatsapp: null,
+  };
+
+  it("shows the channel chips and the employer WhatsApp status on the card", async () => {
+    mockApi({
+      "GET /outbox": () => ({
+        body: view({
+          to_send: [],
+          queued: [
+            {
+              ...email,
+              employer_whatsapp: { status: "queued", to: "+64215550101", invited_in: "the advert" },
+            },
+          ],
+        }),
+      }),
+      "GET /outbox/contacts": () => ({ body: { rows: [] } }),
+    });
+    renderPage(<Outbox />);
+
+    const queued = await screen.findByRole("region", { name: "Queued" });
+    const card = within(queued).getByRole("article", {
+      name: "Application for Data Engineer to jobs@example.co.nz",
+    });
+    expect(within(card).getByText("Email", { exact: true })).toBeInTheDocument();
+    expect(within(card).getByText("WhatsApp to employer")).toHaveClass("text-warn");
+    expect(within(card).getByText("Queued")).toBeInTheDocument();
+  });
+
+  it("each section says so when it is empty", async () => {
+    mockApi({
+      "GET /outbox": () => ({ body: view({ to_send: [], queued: [email] }) }),
+      "GET /outbox/contacts": () => ({ body: { rows: [] } }),
+    });
+    renderPage(<Outbox />);
+
+    const failed = await screen.findByRole("region", { name: "Failed" });
+    expect(within(failed).getByText("Nothing has failed.")).toBeInTheDocument();
+    const waiting = screen.getByRole("region", { name: "Waiting for a reply" });
+    expect(within(waiting).getByText("Nothing is waiting for a reply.")).toBeInTheDocument();
+  });
+});
+
+describe("Outbox replies", () => {
+  it("shows replied jobs even when nothing is pending", async () => {
+    mockApi({
+      "GET /outbox": () => ({
+        body: view({
+          to_send: [],
+          replied: [
+            {
+              application_id: "a9",
+              title: "Warehouse Lead",
+              company: "Example Logistics",
+              status: "replied",
+              updated_at: "2026-11-26T01:00:00Z",
+            },
+          ],
+        }),
+      }),
+      "GET /outbox/contacts": () => ({ body: { rows: [] } }),
+    });
+    renderPage(<Outbox />);
+
+    const replied = await screen.findByRole("region", { name: "Replied" });
+    expect(within(replied).getByRole("link", { name: "Warehouse Lead" })).toHaveAttribute(
+      "href",
+      "/jobs/a9",
+    );
+  });
+});
+
+describe("Outbox WhatsApp states", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const employer = (status: "queued" | "sent" | "failed" | "cancelled", error: string | null = null) =>
+    ({ status, to: "+64215550101", invited_in: "the advert" as const, error });
+
+  const readyWith = (whatsapp: ReturnType<typeof employer>) => ({
+    ...view().to_send[0],
+    suggested_to: null,
+    employer_whatsapp: whatsapp,
+  });
+
+  it("the to-send card says the WhatsApp with the CV is about to go, and drops the no-email note", async () => {
+    mockApi({
+      "GET /outbox": () => ({ body: view({ to_send: [readyWith(employer("queued"))] }) }),
+      "GET /outbox/contacts": () => ({ body: { rows: [] } }),
+    });
+    renderPage(<Outbox />);
+
+    const item = await screen.findByRole("article", { name: /Data Engineer/ });
+    expect(within(item).getByText(/A WhatsApp with your CV is about to go to/)).toHaveTextContent(
+      "+64215550101",
+    );
+    expect(within(item).getByText("WhatsApp to employer")).toHaveClass("text-warn");
+    expect(within(item).queryByText(/The advert has no email address/)).not.toBeInTheDocument();
+  });
+
+  it("the to-send card shows a failed employer WhatsApp with its reason and keeps the apply text", async () => {
+    mockApi({
+      "GET /outbox": () => ({
+        body: view({ to_send: [readyWith(employer("failed", "Bad number."))] }),
+      }),
+      "GET /outbox/contacts": () => ({ body: { rows: [] } }),
+    });
+    renderPage(<Outbox />);
+
+    const item = await screen.findByRole("article", { name: /Data Engineer/ });
+    expect(within(item).getByText("WhatsApp to employer")).toHaveClass("text-bad");
+    expect(within(item).getByText(/WhatsApp to the employer failed\. Bad number\./)).toBeInTheDocument();
+    expect(within(item).getByText(/The advert has no email address/)).toBeInTheDocument();
+    expect(within(item).getByRole("button", { name: "I applied on the job site" })).toBeEnabled();
+  });
+
+  it("the to-send card shows a cancelled employer WhatsApp with its reason and keeps the apply text", async () => {
+    mockApi({
+      "GET /outbox": () => ({
+        body: view({
+          to_send: [readyWith(employer("cancelled", "Cancelled: the employer is blocked."))],
+        }),
+      }),
+      "GET /outbox/contacts": () => ({ body: { rows: [] } }),
+    });
+    renderPage(<Outbox />);
+
+    const item = await screen.findByRole("article", { name: /Data Engineer/ });
+    expect(within(item).getByText("WhatsApp to employer")).toHaveClass("text-slate");
+    expect(
+      within(item).getByText(/Cancelled: the employer is blocked\./),
+    ).toBeInTheDocument();
+    expect(within(item).getByText(/The advert has no email address/)).toBeInTheDocument();
+  });
+
+  it("an email card shows the employer WhatsApp chip as sent, and as failed", async () => {
+    const email = {
+      id: "o1",
+      application_id: "a1",
+      title: "Data Engineer",
+      company: "Example Freight Tech",
+      kind: "application" as const,
+      application_kind: "advert" as const,
+      to: "jobs@example.co.nz",
+      subject: "Application for Data Engineer",
+      scheduled_at: "2026-11-25T08:00:00Z",
+      attempts: 0,
+      error: null,
+    };
+    mockApi({
+      "GET /outbox": () => ({
+        body: view({
+          to_send: [],
+          queued: [{ ...email, employer_whatsapp: employer("sent") }],
+          failed: [{ ...email, id: "o2", application_id: "a2", error: "SMTP refused",
+            employer_whatsapp: employer("failed", "Bad number.") }],
+        }),
+      }),
+      "GET /outbox/contacts": () => ({ body: { rows: [] } }),
+    });
+    renderPage(<Outbox />);
+
+    const queued = await screen.findByRole("region", { name: "Queued" });
+    expect(within(queued).getByText("WhatsApp to employer")).toHaveClass("text-ok");
+    const failed = screen.getByRole("region", { name: "Failed" });
+    expect(within(failed).getByText("WhatsApp to employer")).toHaveClass("text-bad");
+  });
+
+  it("a WhatsApp-only application in Waiting says it was sent by WhatsApp, not applied on the site", async () => {
+    mockApi({
+      "GET /outbox": () => ({
+        body: view({
+          to_send: [],
+          waiting: [
+            {
+              application_id: "a9",
+              title: "Data Engineer",
+              company: "Example Freight Tech",
+              apply_method: null,
+              application_kind: "advert" as const,
+              to: null,
+              applied_at: "2026-11-25T08:00:00Z",
+              follow_ups: 0,
+              next_follow_up: null,
+              follow_up_due: false,
+              employer_whatsapp: employer("sent"),
+            },
+          ],
+        }),
+      }),
+      "GET /outbox/contacts": () => ({ body: { rows: [] } }),
+    });
+    renderPage(<Outbox />);
+
+    const waiting = await screen.findByRole("region", { name: "Waiting for a reply" });
+    const card = within(waiting).getByRole("article", { name: "Data Engineer at Example Freight Tech" });
+    expect(within(card).getByText(/Sent by WhatsApp to the employer on/)).toBeInTheDocument();
+    expect(within(card).queryByText(/Applied on the job site/)).not.toBeInTheDocument();
+    expect(within(card).getByText("WhatsApp to employer")).toHaveClass("text-ok");
+  });
+});

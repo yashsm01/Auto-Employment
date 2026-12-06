@@ -5,9 +5,12 @@ import {
   type ActivityItem,
   type ActivityKind,
   type ActivityRange,
+  type ActivitySummary,
   type ActivityView,
 } from "../api/activity";
+import { type Channel, ChannelIcon } from "../components/ChannelIcon";
 import { ErrorNotice } from "../components/Notice";
+import { type ChipTone, StatusChip } from "../components/StatusChip";
 import { useActivity } from "../hooks/useActivity";
 
 const timeOnly = new Intl.DateTimeFormat("en-NZ", {
@@ -50,19 +53,6 @@ function plural(count: number, one: string, many: string) {
   return `${count} ${count === 1 ? one : many}`;
 }
 
-function summaryLine(range: ActivityRange, view: ActivityView): string {
-  const s = view.summary;
-  const parts = [
-    plural(s.emails_sent, "email sent", "emails sent"),
-    plural(s.follow_ups_sent, "follow-up", "follow-ups"),
-    plural(s.replies, "reply", "replies"),
-    plural(s.bounces, "bounce", "bounces"),
-    `${s.whatsapp_sent} WhatsApp sent`,
-    `${s.whatsapp_failed} WhatsApp failed`,
-  ];
-  return `${RANGE_NAMES[range]}: ${parts.join(" · ")}`;
-}
-
 function statusLabel(item: ActivityItem): string {
   switch (item.kind) {
     case "email":
@@ -95,6 +85,12 @@ function statusLabel(item: ActivityItem): string {
       if (item.status === "queued") return "WhatsApp waiting";
       if (item.status === "failed") return "WhatsApp failed";
       return item.status;
+    case "whatsapp_employer":
+      if (item.status === "sent") return "WhatsApp sent to employer";
+      if (item.status === "queued") return "WhatsApp to employer waiting";
+      if (item.status === "failed") return "WhatsApp to employer failed";
+      if (item.status === "cancelled") return "WhatsApp to employer cancelled";
+      return item.status;
     case "reply":
       return "Reply";
     case "step":
@@ -102,6 +98,65 @@ function statusLabel(item: ActivityItem): string {
     case "search":
       return item.status === "error" ? "Search failed" : "Search";
   }
+}
+
+function statusTone(item: ActivityItem): ChipTone {
+  switch (item.status) {
+    case "sent":
+    case "delivered":
+      return "ok";
+    case "queued":
+    case "waiting":
+    case "draft":
+      return "warn";
+    case "failed":
+    case "bounced":
+    case "error":
+      return "bad";
+    default:
+      return "neutral";
+  }
+}
+
+function channelFor(item: ActivityItem): Channel {
+  switch (item.kind) {
+    case "email":
+    case "follow_up":
+    case "reply":
+      return "envelope";
+    case "whatsapp":
+    case "whatsapp_employer":
+      return "chat";
+    case "search":
+      return "search";
+    case "step":
+      return "check";
+  }
+}
+
+const TILES: [string, (summary: ActivitySummary) => number][] = [
+  ["Emails sent", (s) => s.emails_sent],
+  ["Follow-ups", (s) => s.follow_ups_sent],
+  ["Replies", (s) => s.replies],
+  ["Bounces", (s) => s.bounces],
+  ["WhatsApp to you", (s) => s.whatsapp_sent],
+  ["WhatsApp to employers", (s) => s.whatsapp_to_employers],
+  ["Failed", (s) => s.whatsapp_failed],
+];
+
+function SummaryTiles({ summary }: { summary: ActivitySummary }) {
+  return (
+    <section aria-label="Summary">
+      <dl className="m-0 grid grid-cols-[repeat(auto-fit,minmax(9rem,1fr))] gap-2.5">
+        {TILES.map(([label, figure]) => (
+          <div key={label} className="card flex flex-col gap-0.5 px-4 py-3">
+            <dt className="text-[13px] text-muted">{label}</dt>
+            <dd className="m-0 font-display text-[26px] font-extrabold tabular-nums">{figure(summary)}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
 }
 
 function SpeculativeTag({ kind }: { kind: "advert" | "speculative" | null | undefined }) {
@@ -139,7 +194,7 @@ function JobLink({
 }
 
 function Detail({ children }: { children: ReactNode }) {
-  return <span className="text-[13px] text-muted">{children}</span>;
+  return <span className="break-words text-[13px] text-muted">{children}</span>;
 }
 
 function SearchSources({ item }: { item: ActivityItem }) {
@@ -166,31 +221,33 @@ function ActivityCard({ item, range }: { item: ActivityItem; range: ActivityRang
   const when =
     range === "today" ? timeOnly.format(new Date(item.at)) : dayAndTime.format(new Date(item.at));
   const isEmail = item.kind === "email" || item.kind === "follow_up";
-  const failed = item.status === "failed";
+  const isEmployerWhatsApp = item.kind === "whatsapp_employer";
 
   return (
     <li className="card flex flex-col gap-2">
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="flex flex-wrap items-baseline gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <ChannelIcon channel={channelFor(item)} />
+          <StatusChip tone={statusTone(item)}>{statusLabel(item)}</StatusChip>
           <time className="text-sm text-muted" dateTime={item.at}>
             {when}
           </time>
-          <span className={`font-semibold ${failed ? "text-bad" : ""}`}>{statusLabel(item)}</span>
         </div>
         <SpeculativeTag kind={item.application_kind} />
       </div>
       <JobLink id={item.application_id} title={item.job_title} company={item.company} />
-      {isEmail && item.to && <Detail>to {item.to}</Detail>}
+      {(isEmail || isEmployerWhatsApp) && item.to && <Detail>to {item.to}</Detail>}
+      {isEmployerWhatsApp && item.invited_in && <Detail>invited in: {item.invited_in}</Detail>}
       {isEmail && item.subject && <Detail>{item.subject}</Detail>}
       {isEmail && item.job_source && <Detail>job from: {item.job_source}</Detail>}
       {isEmail && item.address_source && <Detail>email found in: {item.address_source}</Detail>}
       {isEmail && item.approved_by === "auto" && <Detail>sent by Auto mode</Detail>}
       {isEmail && item.approved_by === "you" && <Detail>approved by you</Detail>}
       {item.kind === "whatsapp" && item.text && (
-        <p className="m-0 whitespace-pre-line text-sm">{item.text}</p>
+        <p className="m-0 whitespace-pre-line break-words text-sm">{item.text}</p>
       )}
       {item.kind === "search" && <SearchSources item={item} />}
-      {item.error && <span className="text-sm text-bad">{item.error}</span>}
+      {item.error && <span className="break-words text-sm text-bad">{item.error}</span>}
     </li>
   );
 }
@@ -271,7 +328,8 @@ export default function Activity() {
 
       {data && (
         <>
-          <p className="m-0 text-sm font-semibold">{summaryLine(range, data)}</p>
+          <p className="m-0 text-sm font-semibold text-slate">{RANGE_NAMES[range]}</p>
+          <SummaryTiles summary={data.summary} />
           <ComingUp view={data} />
           {data.items.length === 0 ? (
             <p className="m-0 text-muted">Nothing has happened in this period yet.</p>

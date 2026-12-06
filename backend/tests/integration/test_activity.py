@@ -285,6 +285,7 @@ def test_filters_and_summary(conn, client):
         "bounces": 1,
         "whatsapp_sent": 0,
         "whatsapp_failed": 0,
+        "whatsapp_to_employers": 0,
     }
 
 
@@ -475,3 +476,19 @@ def test_malformed_search_output_is_skipped_not_a_server_error(conn, client):
     assert searches[2]["sources"] == [
         {"source": "Trade Me", "jobs": 0, "status": "ok", "detail": None},
     ]
+
+
+def test_a_failed_employer_whatsapp_is_not_counted_as_an_email_bounce(conn, client):
+    profile = _profile(conn)
+    app_id = _application(conn, profile, _job(conn, _company(conn, "Wa Bounce Ltd")))
+    conn.execute(
+        "insert into outbox (application_id, channel, kind, to_address, subject, body, status, "
+        "scheduled_at, error) values (%s, 'whatsapp', 'application', '+64215550101', "
+        "'WhatsApp to employer', 'Kia ora', 'failed', %s, 'Bounced: not a real number.')",
+        (app_id, NOW),
+    )
+    conn.commit()
+
+    summary = client.get("/activity", params={"range": "today"}).json()["summary"]
+
+    assert summary["bounces"] == 0

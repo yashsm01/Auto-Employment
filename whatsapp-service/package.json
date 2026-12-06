@@ -4,7 +4,8 @@
   "description": "WhatsApp Web link for NZ Job Autopilot: QR login and messages to your own number only.",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test employer-guard.test.js"
   },
   "engines": {
     "node": ">=20"

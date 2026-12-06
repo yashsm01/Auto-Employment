@@ -7,6 +7,11 @@ from pydantic import BaseModel, Field
 from app.services.advert_contact import AdvertContact
 
 
+class WhatsAppNumber(BaseModel):
+    number: str
+    label: str
+
+
 class ContactRow(BaseModel):
     application_id: UUID
     title: str
@@ -21,6 +26,14 @@ class ContactRow(BaseModel):
     address_used: str | None = None
     missing_reason: str | None = None
     checked_at: datetime | None = None
+    # The NZ mobiles in this row, in +64 form, that can be messaged on WhatsApp.
+    whatsapp_numbers: list[WhatsAppNumber] = Field(default_factory=list)
+    # Whether the application email was actually sent (not merely queued or waiting).
+    emailed: bool = False
+
+
+class WhatsAppOpenedRequest(BaseModel):
+    number: str
 
 
 class OutboxContacts(BaseModel):

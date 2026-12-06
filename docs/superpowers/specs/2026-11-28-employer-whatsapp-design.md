@@ -12,7 +12,7 @@ Emails to employers now run by themselves. The user also wants WhatsApp used "li
    - An invitation is a sentence that mentions WhatsApp or text/txt/SMS together with applying, a CV or a résumé, and contains an NZ mobile number (02x…, or +64 2x…). Example: "WhatsApp your CV to 021 123 4567", "Text or WhatsApp 022 555 0101 to apply". A number alone is not an invitation.
    - Where: the advert's description (checked when Auto mode queues the application) and the employer's pages read by the contact lookup (stored as a company fact `whatsapp_invite`, value = the number in +64 form, source `website`; removed when a complete read no longer shows it, like the other website facts; never shown as an email).
    - What: the existing cover note (the same text the email uses, without the email subject) plus one line "My CV is attached.", and the CV PDF the email attaches (advert: the tailored resume; Google Maps enquiry: the master CV PDF), sent once per employer (company). Sent when the application email is queued, by the same outbox pass, within the daily limits below. No WhatsApp follow-ups; the email follow-up runs as today.
-   - Limits: at most 5 employer WhatsApp messages a day (NZ day), at most one per employer ever, never to a number the user has blocked or to an employer with an `outreach_blocks` row, never outside Auto mode.
+   - Limits: at most 5 employer WhatsApp messages a day (NZ day), at most one per employer ever, never to an employer with an `outreach_blocks` row, never outside Auto mode.
    - Records: an outbox row with `channel='whatsapp'`, `kind='application'`, `to_address` = the number, status sent/failed with the error. The user gets their usual WhatsApp update: "Sent WhatsApp and CV to {company} ({number}) because they invited WhatsApp applications." The Activity page shows it as "WhatsApp sent to employer", with "invited in: the advert" or "invited in: their website".
 2. **One tap for every other NZ mobile found.** In the Outbox contacts list, each NZ mobile number (the employer's phone, the advert contact's phone) gets a **Send on WhatsApp** link: `https://wa.me/<number without +>?text=<message>`, opening WhatsApp with a short message ready ("Kia ora, I've emailed {company} my CV about {the role | opportunities at {company}}. …"). The user attaches the CV (Download PDF sits beside it) and presses send. Pressing the link records an event "You opened WhatsApp to message {company} ({number})" through `POST /applications/{id}/whatsapp-opened`, shown on the Activity page. Landlines get no link.
 
@@ -40,6 +40,15 @@ The live test uses the user's own WhatsApp number as the "employer": a clearly l
 ## Constraints
 
 Existing rules hold: company contacts only, no guessed numbers, contact details never sent to AI, tests use made-up numbers and no network, never message real employers in tests, no commits by Claude. The linked WhatsApp is currently the user's +91 number; employers would see that number. The user may link another WhatsApp in Settings.
+
+## Answers to the builder check (my calls unless marked)
+
+1. **Sending account.** Whatever WhatsApp is linked to the service sends; no extra gate beyond `WA_EMPLOYER_SEND=on` and the token. The user was told employers see the linked +91 number and said "right". Settings › WhatsApp already shows the linked number.
+2. **Email and WhatsApp are independent.** An invitation alone is enough: if the advert invites WhatsApp but gives no email, Auto mode still sends the WhatsApp (and does not send the "apply on the job site" update for that job). An email failure does not stop the WhatsApp, and the other way round. A failed WhatsApp is retried like other outbox rows (up to the existing attempt limit). "Once per employer" counts sent and pending WhatsApp rows, not failed ones.
+3. **Complete read.** The contact lookup's existing meaning: every page it tried was read (`site.complete`). The invitation is detected while the lookup has the page text in hand, and stored as the fact; the advert's description is read from `jobs.description` at queue time.
+4. **Service cap.** The service keeps an in-memory count per NZ day as a second guard (a restart resets it); the backend's count of today's sent and pending employer WhatsApp rows is the real limit.
+5. **Repeat tests.** Each live test uses a new, clearly labelled test employer name, so the once-per-employer rule never hides a second run.
+6. **Blocked numbers.** There is no number block list; that clause is dropped. Exclusions are `outreach_blocks` (per employer) and the once-per-employer rule.
 
 ## Left to the builder
 

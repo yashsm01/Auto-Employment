@@ -1,10 +1,11 @@
+import base64
 import json
 
 import httpx
 import pytest
 
 from app.core.errors import ProviderError
-from app.providers.channels.whatsapp_service import WhatsAppService
+from app.providers.channels.whatsapp_service import ServiceError, WhatsAppService
 from app.providers.voice.omnidim import OmniDimClient
 
 
@@ -105,3 +106,110 @@ def test_a_stopped_whatsapp_service_is_reported():
 
     with pytest.raises(ProviderError, match="did not answer"):
         WhatsAppService(_client(handler), "http://127.0.0.1:3010/send").status()
+
+
+def test_whatsapp_service_sends_an_employer_text_and_cv_with_the_token():
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["auth"] = request.headers.get("Authorization")
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"ok": True})
+
+    WhatsAppService(_client(handler), "http://127.0.0.1:3010/send", "tok").send_employer(
+        "0215550101", "Hi, my CV is attached.", "cv.pdf", b"%PDF-1.4 test"
+    )
+
+    assert seen["url"] == "http://127.0.0.1:3010/send-employer"
+    assert seen["auth"] == "Bearer tok"
+    assert seen["body"] == {
+        "to": "0215550101",
+        "message": "Hi, my CV is attached.",
+        "document": {
+            "base64": base64.b64encode(b"%PDF-1.4 test").decode("ascii"),
+            "fileName": "cv.pdf",
+            "mimetype": "application/pdf",
+        },
+    }
+
+
+def test_whatsapp_service_refusing_an_employer_send_reports_its_message():
+    client = _client(lambda request: httpx.Response(
+        403, json={"error": "Employer sends are off. Set WA_EMPLOYER_SEND=on."}
+    ))
+
+    with pytest.raises(ProviderError, match="WA_EMPLOYER_SEND=on"):
+        WhatsAppService(client, "http://127.0.0.1:3010/send", "tok").send_employer(
+            "0215550101", "Hi", "cv.pdf", b"%PDF"
+        )
+
+
+def test_an_employer_send_waits_90_seconds_for_the_service_and_other_requests_keep_theirs():
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen[request.url.path] = request.extensions["timeout"]["read"]
+        return httpx.Response(200, json={"ok": True})
+
+    service = WhatsAppService(_client(handler), "http://127.0.0.1:3010/send", "tok")
+    service.send_employer("0215550101", "Hi", "cv.pdf", b"%PDF")
+    service.status()
+
+    assert seen["/send-employer"] == 90
+    assert seen["/status"] == 5.0
+
+
+def test_an_employer_send_that_never_connects_is_marked_not_reached():
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectTimeout("too slow to connect")
+
+    with pytest.raises(ServiceError) as caught:
+        WhatsAppService(_client(handler), "http://127.0.0.1:3010/send", "tok").send_employer(
+            "0215550101", "Hi", "cv.pdf", b"%PDF")
+
+    assert caught.value.reached is False
+    assert caught.value.status is None
+
+
+@pytest.mark.parametrize("error", [
+    httpx.ConnectError("refused"),
+    httpx.PoolTimeout("no connection free"),
+])
+def test_an_employer_send_refused_before_it_left_is_marked_not_reached(error):
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise error
+
+    with pytest.raises(ServiceError) as caught:
+        WhatsAppService(_client(handler), "http://127.0.0.1:3010/send", "tok").send_employer(
+            "0215550101", "Hi", "cv.pdf", b"%PDF")
+
+    assert caught.value.reached is False
+
+
+@pytest.mark.parametrize("error", [
+    httpx.ReadTimeout("no answer in time"),
+    httpx.RemoteProtocolError("connection dropped"),
+])
+def test_an_employer_send_with_no_answer_is_marked_as_reached_but_unanswered(error):
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise error
+
+    with pytest.raises(ServiceError) as caught:
+        WhatsAppService(_client(handler), "http://127.0.0.1:3010/send", "tok").send_employer(
+            "0215550101", "Hi", "cv.pdf", b"%PDF")
+
+    assert caught.value.reached is True
+    assert caught.value.status is None
+
+
+def test_an_employer_send_answered_with_502_carries_the_status_and_the_reason():
+    client = _client(lambda request: httpx.Response(
+        502, json={"error": "WhatsApp did not accept the message: boom"}))
+
+    with pytest.raises(ServiceError) as caught:
+        WhatsAppService(client, "http://127.0.0.1:3010/send", "tok").send_employer(
+            "0215550101", "Hi", "cv.pdf", b"%PDF")
+
+    assert caught.value.status == 502
+    assert caught.value.detail == "WhatsApp did not accept the message: boom"

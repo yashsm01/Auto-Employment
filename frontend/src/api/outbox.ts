@@ -29,3 +29,5 @@ export const saveDailyLimit = (limit: number) =>
 export const getFollowUps = () => request<components["schemas"]["FollowUpSettings"]>("/settings/follow-ups");
 export const saveFollowUps = (mode: FollowUpMode) =>
   putJson<components["schemas"]["FollowUpSettings"]>("/settings/follow-ups", { mode });
+export const recordWhatsAppOpened = (applicationId: string, number: string) =>
+  postJson<null>(`/applications/${applicationId}/whatsapp-opened`, { number });

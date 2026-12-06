@@ -41,7 +41,8 @@ def first_speculative_sends(conn: psycopg.Connection, profile_id: UUID) -> dict[
         join applications a on a.id = o.application_id
         join jobs j on j.id = a.job_id
         where a.profile_id = %s and a.kind = 'speculative'
-          and o.kind = 'application' and o.status = 'sent' and j.company_id is not null
+          and o.kind = 'application' and o.channel = 'email' and o.status = 'sent'
+          and j.company_id is not null
         group by j.company_id
         """,
         (profile_id,),

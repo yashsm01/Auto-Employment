@@ -1077,3 +1077,53 @@ def test_ready_to_apply_items_say_whether_they_are_speculative(
     view = client.get("/outbox").json()
 
     assert [item["application_kind"] for item in view["to_send"]] == ["speculative"]
+
+
+def _sent_application_with_employer_whatsapp(conn, company: str, whatsapp: str | None) -> str:
+    """An emailed application that was sent, and optionally an employer WhatsApp row for it."""
+    company_id = conn.execute(
+        "insert into companies (name) values (%s) returning id", (company,)
+    ).fetchone()["id"]
+    key = "wa-" + company.lower().replace(" ", "-")
+    job_id = conn.execute(
+        "insert into jobs (company_id, source, external_id, title, description, url, dedupe_hash) "
+        "values (%s, 'trademe', %s, 'Data Engineer', 'A job', %s, %s) returning id",
+        (company_id, key, f"https://jobs.example.invalid/{key}", key),
+    ).fetchone()["id"]
+    app_id = conn.execute(
+        "insert into applications (profile_id, job_id, status, kind, apply_method, applied_at) "
+        "values (%s, %s, 'sent', 'advert', 'email', %s) returning id",
+        (PROFILE_ID, job_id, T),
+    ).fetchone()["id"]
+    conn.execute(
+        "insert into outbox (application_id, channel, kind, to_address, subject, body, status, "
+        "scheduled_at, sent_at) values (%s, 'email', 'application', 'jobs@example.co.nz', "
+        "'Application for Data Engineer', 'Kia ora', 'sent', %s, %s)",
+        (app_id, T, T),
+    )
+    if whatsapp:
+        conn.execute(
+            "insert into outbox (application_id, channel, kind, to_address, subject, body, "
+            "status, scheduled_at) values (%s, 'whatsapp', 'application', %s, "
+            "'WhatsApp to employer (invited in the advert)', 'Kia ora', 'queued', %s)",
+            (app_id, whatsapp, T),
+        )
+    conn.commit()
+    return str(app_id)
+
+
+def test_the_outbox_card_shows_the_employer_whatsapp_it_belongs_to(client, conn):
+    with_whatsapp = _sent_application_with_employer_whatsapp(
+        conn, "Wa Card Ltd", "+64215550101"
+    )
+    without = _sent_application_with_employer_whatsapp(conn, "Plain Card Ltd", None)
+
+    waiting = {item["application_id"]: item for item in client.get("/outbox").json()["waiting"]}
+
+    assert waiting[with_whatsapp]["employer_whatsapp"] == {
+        "status": "queued",
+        "to": "+64215550101",
+        "invited_in": "the advert",
+        "error": None,
+    }
+    assert waiting[without]["employer_whatsapp"] is None

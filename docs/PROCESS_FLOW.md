@@ -32,7 +32,7 @@ flowchart LR
         K[Queue in outbox] --> L{Daily limit left?}
         L -- no --> K
         L -- yes --> M[Send email]
-        M --> N[Optional WhatsApp]
+        M --> N[Optional WhatsApp to an invited employer]
         N --> O[Schedule follow-up +5 working days]
         O --> P{Reply?}
         P -- yes --> RP[Mark replied]
@@ -139,6 +139,7 @@ Deep search is an addition to the original plan. It researches one job and saves
 - Only one outbox run happens at a time (a database advisory lock), so an email is never sent twice. Job titles are put on one line before they go into a subject or file name.
 - **Replies:** a reply counts only if at least one matching email is not automatic. Auto-Submitted, X-Autoreply, Precedence auto_reply, bulk or junk, or an "Automatic reply" or "Out of office" subject marks it as automatic.
 - **Bounces:** checked before replies with the search `from:(mailer-daemon OR postmaster) after:{date} "{address}"`. A bounce marks the email `failed` ("Bounced: … does not accept email."), cancels follow-ups and any queued call, returns the job to `approved` with no `apply_method` (so it shows under "Ready to apply"), and sends a WhatsApp update. For an enquiry, the application is closed instead, and the employer is blocked (reason `bounced`).
+- Outbox cards show an Email or Job site chip, and a WhatsApp to employer chip when one exists (colour by status: amber queued, green sent, red failed, grey cancelled). See Employer WhatsApp rules.
 
 ## Employer contact rules
 
@@ -162,7 +163,7 @@ Code: `services/contact_service.py`, `services/contact_extract.py`, `chains/recr
 - Every address on each page read is taken in page order, lower-cased. Addresses that are not valid, are no-reply (`no-reply`, `donotreply`, `mailer-daemon`, `postmaster`) or are on a job-board domain are skipped. Addresses on other domains are kept if the page shows them.
 - Hiring local parts (the part before @): careers, jobs, job, hr, recruit, recruitment, recruiting, talent, people, employment, vacancies, apply. These are stored as `hiring_email`. Any other address is stored as `email`.
 - `companies.email` is set to the first general address, only while it is empty. Hiring addresses never go there.
-- Replace, not add: a lookup that read every page it attempted replaces this employer's `website` facts for the contact fields (`email`, `hiring_email`, `phone`, `contact_page`, `careers_page`, `linkedin`) with what it found, so a changed phone or address stops being shown. A lookup where a page read failed only adds, so a partly blocked site does not erase known details. Facts from other sources are never deleted.
+- Replace, not add: a lookup that read every page it attempted replaces this employer's `website` facts for the contact fields (`email`, `hiring_email`, `phone`, `contact_page`, `careers_page`, `linkedin`, `whatsapp_invite`) with what it found, so a changed phone or address stops being shown. A lookup where a page read failed only adds, so a partly blocked site does not erase known details. Facts from other sources are never deleted.
 - NZ phone numbers on each page are stored as written on the page, once per number.
 
 **Named recruiter check (AI)**
@@ -177,7 +178,7 @@ Code: `services/contact_service.py`, `services/contact_extract.py`, `chains/recr
 - Old website recruiter rows are replaced only when at least one check finished without an error. If the AI failed on every page, or no check ran, the old rows stay.
 
 **Facts and sources**
-- From the website, confidence `high`, with `source_url` set to the page it came from: `email`, `hiring_email`, `phone`, `contact_page`, `careers_page` and `linkedin`. If the same address or number was already stored from a job advert (`job_post`), the website copy takes over that row (source `website`, the new `source_url` and time). A number already stored from Google Maps (`places`) keeps its Maps source.
+- From the website, confidence `high`, with `source_url` set to the page it came from: `email`, `hiring_email`, `phone`, `contact_page`, `careers_page`, `linkedin` and `whatsapp_invite` (an invited NZ mobile in +64 form, see Employer WhatsApp rules). If the same address or number was already stored from a job advert (`job_post`), the website copy takes over that row (source `website`, the new `source_url` and time). A number already stored from Google Maps (`places`) keeps its Maps source.
 - Order: newest first. Within one lookup, the order the addresses and numbers appear on the pages (home page, contact page, then careers page). The Outbox suggests the newest `hiring_email` and `email` first.
 - From Google Maps (`places`, `high`): `phone`, `address`, `website`, `opening_hours` (days joined with `; `) and `rating` (for example `4.4 (7)`). A rating is shown only with its count.
 - Phone shown: Google Maps first, then the website, then the job advert, each labelled with its source.
@@ -227,7 +228,7 @@ Code: `services/contact_service.py`, `services/contact_extract.py`, `chains/recr
 - **What each call carries:** `call_context` holds the candidate name and email, job title, company, applied date and summary. `metadata.app_call_id` links the call to its result. With `EMAIL_ADDRESS` set, `__post_call_actions.email` emails the user a summary and extracts `contact_email`.
 - **Cancelling a call:** a call that hasn't been made yet is cancelled when a reply is detected, or when you press They replied, Close or Stop follow-ups.
 - **Email after a call:** "Email my resume to …" queues an `outbox` row (`kind = after_call`) with the cover-letter text and the tailored PDF. It doesn't change the job's status.
-- **WhatsApp:** updates go only to `WHATSAPP_TO`, through the user's own WhatsApp service. A `dedupe_key` means each event is sent once, and an update is retried up to 3 times. Updates are stored only when WhatsApp is switched on.
+- **WhatsApp:** updates go only to `WHATSAPP_TO`, through the user's own WhatsApp service. A `dedupe_key` means each event is sent once, and an update is retried up to 3 times. Updates are stored only when WhatsApp is switched on. Employer WhatsApp messages are separate and go through `/send-employer` (see Employer WhatsApp rules).
 - **Test buttons:** "Test call to my phone" calls the number under "Your details for resumes", and counts toward the monthly limit. "Send me a test WhatsApp" sends one message straight away.
 
 ## Auto mode rules in Phase 5
@@ -237,10 +238,10 @@ Code: `services/contact_service.py`, `services/contact_extract.py`, `chains/recr
 - **Jobs:** shortlisted jobs with `score >= min_score` from real sources (never `example`), best score first, up to `daily_limit` per NZ day (counted by `applications.auto_approved_at`). Each is approved through the normal decision (feedback row, `approved` event), marked `auto_approved_at`, noted "Approved by auto mode", and passed to deep search's approval hook.
 - **Resumes:** status `ready` and `auto_approved_at` set → the resume is approved through the normal review decision. Resumes for jobs the user approved by hand are never approved automatically.
 - **Emails:** for auto-approved jobs that are `approved` with no `apply_method`:
-  - An advert that says to apply on the job site only is never queued. `applies_on_site_only` in `services/advert_contact.py` is true for these phrases: "apply online only", "apply only through", "applications through seek only", "only applications submitted", "please do not contact", "no direct approaches", "no direct contact", "no agencies or direct contact", "no direct applications", "via our careers site only", or a `jobs.govt.nz` address. It gets a one-time WhatsApp update to apply on the job site.
+  - An advert that says to apply on the job site only is never queued. `applies_on_site_only` in `services/advert_contact.py` is true for these phrases: "apply online only", "apply only through", "applications through seek only", "only applications submitted", "please do not contact", "no direct approaches", "no direct contact", "no agencies or direct contact", "no direct applications", "via our careers site only", or a `jobs.govt.nz` address. It gets a one-time WhatsApp update to apply on the job site, unless the employer invited WhatsApp applications (the invitation is still acted on).
   - Otherwise the suggested address (`suggested_address`: the advert first, then the employer's record) is queued with `queue_email`.
   - With no address, if the employer has a website that is not yet checked (`contacts_checked_at` empty), auto mode waits. The lookup runs first, at most once an hour (`contacts_attempted_at`), and the wait ends 24 hours after the auto approval.
-  - Otherwise, including no website, or a site already checked with no email, the job stays in "Ready to apply" and gets the one-time WhatsApp update: "Auto mode approved {title} at {company}. No email address found ({reason}). Apply on the job site from the Outbox." The reason is the one the Outbox contacts list gives (`outbox_contacts.missing_reason`), so an unreadable site and a checked site with no email read differently.
+  - Otherwise, including no website, or a site already checked with no email, the job stays in "Ready to apply" and gets the one-time WhatsApp update: "Auto mode approved {title} at {company}. No email address found ({reason}). Apply on the job site from the Outbox." Not sent when the employer invited WhatsApp applications: the employer WhatsApp carries the job, and the job stays under "Ready to apply" until then. The reason is the one the Outbox contacts list gives (`outbox_contacts.missing_reason`), so an unreadable site and a checked site with no email read differently.
 - **Not affected by auto mode:** the email send switch, the daily send limit, follow-ups, reply detection, AI calls and their monthly limit, and the WhatsApp settings all apply unchanged.
 
 ## Google Maps outreach rules (Phase 6)
@@ -267,22 +268,94 @@ Code: `services/prospect_service.py`, `workers/lead_job.py` (`run_prospecting`),
 - **Reply** blocks the employer (`replied`). **Bounce** closes the enquiry and blocks the employer (`bounced`). **Cancelling** a queued enquiry closes it ("Closed: you cancelled the enquiry").
 - **Changing areas** (saving changed areas on the profile) closes found and shortlisted applications whose place is outside the new areas, with the note "Outside your areas". Empty areas close nothing.
 
+## Employer WhatsApp rules
+
+Code: `core/whatsapp_invite.py` (`invited_numbers`, `nz_mobile`), `services/auto_service.py` (`_queue_employer_whatsapp`, `_employer_invitation`), `services/outbox_service.py` (`queue_employer_whatsapp`), `workers/outbox_job.py` (`_send_employer_whatsapp_due`), `services/contact_service.py` (`whatsapp_invite` facts), `services/outbox_contacts.py` (one-tap links), `whatsapp-service/server.js` (`/send-employer`).
+
+**Invitation rule** (`invited_numbers`)
+- An invitation is an NZ mobile with a channel word and an applying word close to it, in the same text. A number alone is never an invitation.
+- Channel words: WhatsApp, whats app, txt, SMS, text, texting and texts.
+- Applying words: apply, applying, application(s), CV(s), résumé or resume (and plurals).
+- The channel word must be within 40 characters of the number, and the applying word within 120, on either side. The distance is the gap between the word and the number.
+- NZ mobile: 020, 021, 022, 027, 028 or 029, after the 0 or after +64. That is 8 to 10 digits after the 0, and +64 2x… in stored form.
+- A number may be written with spaces, dashes, dots or brackets, with at most two between digit groups. A lone digit after a number (such as the "7" in "021 555 0101 7 days") is not joined to it.
+- Social phrases do not count as the channel word: "follow", "find", "like" or "join" with "us" or "our" (and "on") before it, and "group" or "channel" after it. So "follow us on WhatsApp" and "join our WhatsApp group" are not invitations.
+- Landlines never qualify.
+
+**Where it is checked**
+- The advert's description, when Auto mode queues the application. The first number found is used, and it is kept as the employer's invitation.
+- The employer's pages, while the contact lookup reads them (home, contact and careers pages). Each invited number is stored as company fact `whatsapp_invite` (source website, value in +64 form). A complete read removes facts the site no longer shows (see Replace, not add). A partial read only adds.
+- The advert is used first. The website fact is used only when the advert gives no number.
+
+**Who gets one** (`_queue_employer_whatsapp`, in each Auto mode pass after the email queueing)
+- Only in Auto mode, and only when WhatsApp updates are set up (`WHATSAPP_ENABLED`, a service URL and `WHATSAPP_TO`).
+- Only applications that Auto mode approved in the last 7 days (`auto_approved_at`), with status approved, sent or followed_up and a tailored resume. Newest first.
+- Not an employer in `outreach_blocks`.
+- Google Maps enquiries count too, when Google Maps outreach is on. They have no advert, so only the website invitation applies.
+- An invitation alone is enough. The job does not need an email address, and an email failure does not stop it, nor the other way round.
+- Once per employer: nothing is queued while the employer already has a WhatsApp queued or sent, or one failed as "could not confirm" (`UNCONFIRMED_SEND`). Other failed rows do not count.
+- An application that already has an employer WhatsApp row, whatever its status, is not queued again.
+- Limit: 5 a day (`employer_whatsapp_on_day`, NZ day from midnight to midnight). Queued rows count by `scheduled_at`, sent rows by `sent_at`, and rows failed as "could not confirm" by `scheduled_at` (outbox has no attempt time, and a failure at once sets it to the failure time). Other failed and cancelled rows do not count. When the limit is reached, the rest wait for the next NZ day.
+
+**The message**
+- The cover note the email uses, with its full signature, then the line "My CV is attached."
+- The CV: the same PDF the email attaches (the tailored resume, or the master CV for an enquiry), with the same file name.
+- The subject records where the invitation was found: "WhatsApp to employer (invited in the advert)" or "(invited in their website)".
+- Queued before the email queueing in the same Auto mode pass, so a row queued in that pass already suppresses the "apply on the job site" update (`has_open_employer_whatsapp`).
+- Queued as an `outbox` row with `channel='whatsapp'`, `kind='application'`, `to_address` = the number, `scheduled_at` = now. The note "WhatsApp queued to {company} ({number})" is added to the job's history.
+
+**Checks before each send** (`_send_employer_whatsapp_due`, read fresh just before each HTTP call)
+- Employer blocked: cancelled, "Cancelled: the employer is blocked."
+- Auto mode off: cancelled, "Cancelled: Auto mode is off."
+- Job no longer open (status not approved, sent or followed_up): cancelled with "Cancelled: the employer replied." (status `replied`), "Cancelled: you closed the job." (status `closed`), or else "Cancelled: the job is no longer open."
+- A row the user cancelled while it was queued is no longer queued, so it is skipped.
+- The daily email limit, follow-ups and reply checks do not apply, and no follow-up is ever sent.
+
+**Outcomes per answer from `/send-employer`**
+- Sent: status `sent`, and the application moves to status `sent` with `applied_at` = the send time (`apply_method` is left alone, and only an application still `approved` with no apply method moves). The user gets "Sent WhatsApp and CV to {company} ({number}) because they invited WhatsApp applications."
+- The text went but WhatsApp did not accept the CV (502, "did not accept the CV"): status `sent`, error "Sent without the CV: WhatsApp did not accept the CV". The user gets "Sent WhatsApp to {company} ({number}), but WhatsApp did not accept the CV."
+- 404 (employer sending is off in the service): failed at once, "WhatsApp to employers is switched off in the WhatsApp service".
+- 400, 401 or 403: failed at once, with the service's message (for example "Wrong or missing token.").
+- 429 (the service's cap) and 503 (not linked), a connect error or connect timeout (the request never left), or a missing PDF (read before any request): queued again 15 minutes later, and failed after 3 tries.
+- A read timeout, a dropped connection, a text send that returns 502, or any other error after the request went out: failed at once with `UNCONFIRMED_SEND` ("Could not confirm the WhatsApp was sent; check your phone before trying again"). The user gets "Could not confirm the WhatsApp to {company} ({number}) was sent. Check your phone before messaging them again."
+- A failed row, other than "could not confirm", sends the user "Couldn't send WhatsApp to {company}: {error}".
+
+**What `/send-employer` checks, in order**
+- 404 "Not found." unless the service was started with `WA_EMPLOYER_SEND=on`.
+- 401 when `WA_TOKEN` is not set on the service, or the `Authorization` header is not `Bearer` with that token.
+- 400 when `to`, `message`, `fileName` or `document.base64` is missing, when the document is not `application/pdf`, or when the PDF is empty or over 5 MB.
+- 503 when WhatsApp is not linked.
+- 429 when 5 employer messages have already been sent today (NZ day). The count is kept in memory, so a restart resets it. A slot is taken before sending and is never given back: a text that throws may have gone.
+- 502 when the text fails (the worker treats it as "could not confirm"), or when the text went but the CV did not.
+- 200 `{ok: true}` after the text and then the PDF are sent as a document.
+
+**One-tap link** (`outbox_contacts`, `POST /applications/{id}/whatsapp-opened`)
+- Shown on the Outbox contacts list for applications with status approved, sent, followed_up or replied.
+- Only NZ mobiles, from the company phone (labelled "Company phone") and the advert contact's phone. Each number once. Landlines get no link.
+- The link is `https://wa.me/<number without +>?text=<message>`, opened in a new tab. The message says "Kia ora, I've emailed {company} my CV for the {title} role…" for an advert, and "…my CV about opportunities there…" for an enquiry. The user attaches the CV and sends it in WhatsApp.
+- Pressing the link calls `POST /applications/{id}/whatsapp-opened` with the number. The app adds the note "You opened WhatsApp to message {company} ({number})" to the job's history. A number that is not an NZ mobile gets 400; an unknown application gets 404. Nothing is sent by the app, and opening the link does not prove the message was sent.
+
+**Look**
+- Outbox card: an Email or Job site chip, and a "WhatsApp to employer" chip coloured by its status.
+- Activity: the seven tiles and the WhatsApp to employer items, as in the Activity page rules.
+
 ## Activity page rules
 
 Code: `services/activity_service.py` (`view`), `repositories/activity_repo.py`, `api/activity.py` (`GET /activity?range=today|week|all&kind=all|emails|follow_ups|whatsapp|replies|searches`), `frontend/src/pages/Activity.tsx`.
 
 - Read only. The page sends nothing and writes nothing. It merges what the app already recorded: `outbox`, `notifications`, `events`, `graph_runs`, and the employer's facts, contacts and saved details.
 - **Ranges:** `today` starts at the New Zealand day's midnight. `week` is the last 7 × 24 hours. `all` has no start.
-- **Summary:** counts the whole range, before the kind filter and the 200-item cap. Emails sent and follow-ups sent count `sent` rows. Bounces count emails and follow-ups that are bounced. WhatsApp sent and failed count notifications with those statuses.
+- **Summary:** counts the whole range, before the kind filter and the 200-item cap. Emails sent and follow-ups sent count `sent` rows. Bounces count emails and follow-ups that are bounced. The seven figures are emails sent, follow-ups, replies, bounces, WhatsApp to you, WhatsApp to employers and failed. WhatsApp to you counts sent notifications. WhatsApp to employers counts sent `whatsapp` outbox rows, by sent time (or scheduled time when not sent). Failed counts failed notifications only, so an employer WhatsApp that failed shows on its own item, not in this figure.
 - **Filters:** `emails` shows email items. `follow_ups` shows follow-up items. `whatsapp` shows WhatsApp items. `replies` shows reply items and bounced emails and follow-ups. `searches` shows search items. Auto mode steps are shown under `all` only.
 - **Email items** come from `outbox` rows of kind `application` (Email) and `follow_up` (Follow-up). The status is the outbox status, except a `failed` row whose error starts with "Bounced:", which shows as `bounced`. The time is the sent time, or the scheduled time if not sent yet. The follow-up number counts all of an application's follow-ups, in order.
 - **Approved by:** "auto" when the application has `auto_approved_at`, otherwise "you".
 - **Address source,** first match wins: the advert text contains the address → the advert. Otherwise the employer's facts for that address, in this order: advert (`job_post`), their website, Google Maps (`places`), the NZ business register (`nzbn`), web research (`tavily`), typed by you (`manual`). Then a recruiter address from the employer's website → their website. Then the employer's saved email → the employer's saved details. Otherwise → typed by you.
-- **WhatsApp items** are every notification, all of which are sent as WhatsApp updates. The message text is shown, with the error when it failed. The user's phone number is never stored on a notification, so none is shown.
-- **Reply items** are `replied` events. **Auto mode steps** are `approved`, `skipped` and `note` events, so "Approved by auto mode", "Reopened: …", "Closed: …" and "Outside your areas" appear there.
+- **WhatsApp items** are every notification, all of which are sent as WhatsApp updates. The message text is shown, with the error when it failed. The user's phone number is never stored on a notification, so none is shown. **Employer WhatsApp items** are `whatsapp` outbox rows (kind `whatsapp_employer`), with status sent, queued, failed or cancelled, the number, and "invited in" read from the row's subject ("the advert" or "their website"). The `whatsapp` filter shows both kinds.
+- **Reply items** are `replied` events. **Auto mode steps** are `approved`, `skipped` and `note` events, so "Approved by auto mode", "Reopened: …", "Closed: …" and "Outside your areas" appear there. The notes "WhatsApp queued to …" and "You opened WhatsApp to message …" (the one-tap event) are `note` events too, so they also show there.
 - **Search items** are `lead` graph runs. Each shows each source's status (for example "not connected"), its job count, the shortlisted count and the Google Maps line. Search runs are not tied to a profile, because the app has one profile today.
 - **Coming up:** queued emails (with their scheduled time), follow-ups due (with their due date), and jobs approved but not emailed yet (`status = approved` with no `apply_method`, shown as "Approved, not emailed yet"). Only `queued` emails are listed; drafts stay in the feed as "Draft waiting for you".
 - Every job item links to its job's page. Only addresses the app already holds are shown.
+- **Look.** Each item has a channel icon: an envelope for email and replies, a speech bubble for WhatsApp (to you and to employers), a magnifying glass for searches and a tick for auto mode steps. Its status chip is green for sent, amber for queued, waiting or draft, red for failed, bounced or error, and grey otherwise. The summary is seven tiles (see Summary above).
 
 ## Evening summary rules
 
@@ -300,10 +373,11 @@ Code: `services/notify_service.py` (`daily_summary`, `send_daily_summaries`), `w
 
 ## WhatsApp Web link
 
-- `whatsapp-service/` is a small Node service using Baileys 6.7.24. It listens only on `127.0.0.1:3010` (`WA_PORT`) and has three routes:
+- `whatsapp-service/` is a small Node service using Baileys 6.7.24. It listens only on `127.0.0.1:3010` (`WA_PORT`) and has four routes:
   - `GET /status` returns `{state, qr, me, error}`. `state` is one of `starting`, `qr`, `connected`, `reconnecting`, `logged_out` or `error`, and `qr` is a PNG data URL.
   - `POST /send` takes `{to, message}`.
   - `POST /logout` unlinks.
+  - `POST /send-employer` takes `{to, message, document: {base64, fileName, mimetype}}`, sends the text and then the PDF to an invited employer. Off unless `WA_EMPLOYER_SEND=on`. See Employer WhatsApp rules.
 - `/send` only messages the linked account's own number, or the numbers in `WA_ALLOWED_TO`. Before linking it answers 503.
 - When the phone unlinks, the session in `whatsapp-service/auth/` is deleted and a new QR code is shown.
 - The backend calls the same address as `WHATSAPP_SERVICE_URL` (default `http://127.0.0.1:3010/send`), plus `/status` and `/logout`. Settings › WhatsApp checks `/whatsapp/status` every 3 seconds until linked. If the service isn't running, it shows `offline` and says how to start it.
@@ -465,7 +539,7 @@ Code: `services/outbox_service.py` (`signature`, `sign_cover_note`, `follow_up_b
 - **Application emails:** the cover note's usual sign-off (`Ngā mihi,` and the name, at the end) is replaced with the signature. A note without that sign-off gets the numbers added at the end.
 - **Follow-ups:** the body is `Kia ora,`, the follow-up text (the first says the sent date; later ones say "once more") and the signature.
 - The PDF is not changed.
-- The app never sends WhatsApp messages to employers. WhatsApp is used only for updates to the user (see WhatsApp Web link).
+- Employer WhatsApp messages end with the same signature (see Employer WhatsApp rules). Otherwise WhatsApp is used for updates to the user (see WhatsApp Web link).
 
 ## Follow-up drafts lifecycle
 

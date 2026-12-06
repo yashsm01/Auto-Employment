@@ -13,7 +13,7 @@ class SearchSource(BaseModel):
 
 
 class ActivityItem(BaseModel):
-    kind: Literal["email", "follow_up", "whatsapp", "reply", "step", "search"]
+    kind: Literal["email", "follow_up", "whatsapp", "whatsapp_employer", "reply", "step", "search"]
     at: datetime
     status: str
     application_id: UUID | None = None
@@ -24,6 +24,7 @@ class ActivityItem(BaseModel):
     subject: str | None = None
     job_source: str | None = None
     address_source: str | None = None
+    invited_in: Literal["the advert", "their website"] | None = None
     approved_by: Literal["auto", "you"] | None = None
     follow_up_number: int | None = None
     text: str | None = None
@@ -39,6 +40,7 @@ class ActivitySummary(BaseModel):
     bounces: int
     whatsapp_sent: int
     whatsapp_failed: int
+    whatsapp_to_employers: int = 0
 
 
 class UpcomingEmail(BaseModel):

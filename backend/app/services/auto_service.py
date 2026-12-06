@@ -16,6 +16,7 @@ from psycopg.types.json import Jsonb
 from app.chains.manager import get_business_types_chain
 from app.core.config import Settings
 from app.core.errors import AppError, BadRequest
+from app.core.whatsapp_invite import invited_numbers
 from app.core.workdays import nz_day_start
 from app.repositories import (
     contacts_repo,
@@ -50,6 +51,10 @@ logger = logging.getLogger(__name__)
 # A job waiting on an unread website is retried at most this often, and given up on after a day.
 RETRY_EVERY = timedelta(hours=1)
 GIVE_UP_AFTER = timedelta(hours=24)
+# At most this many employer WhatsApp messages are queued a NZ day.
+EMPLOYER_WHATSAPP_PER_DAY = 5
+# Only applications auto-approved this recently are messaged; older invitations are history.
+EMPLOYER_WHATSAPP_WINDOW = timedelta(days=7)
 
 
 def get_settings(conn: psycopg.Connection, profile_id: UUID | str) -> AutoModeSettings:
@@ -256,6 +261,58 @@ def _notify_apply_yourself(conn, settings, profile_id, row, reason: str) -> None
     conn.commit()
 
 
+def _employer_invitation(conn, row) -> tuple[str, str] | None:
+    """The WhatsApp number an employer invited applications to, and where it was invited: the
+    advert first, then the employer's own website. A speculative enquiry has no advert."""
+    if row["kind"] == "advert":
+        numbers = invited_numbers(row["description"] or "")
+        if numbers:
+            return numbers[0], "the advert"
+    if row["company_id"] is None:
+        return None
+    number = outbox_repo.whatsapp_invite_fact(conn, row["company_id"])
+    return (number, "their website") if number else None
+
+
+def _queue_employer_whatsapp(conn, settings, profile_id, now) -> int:
+    """Queues one WhatsApp with the cover note and CV to each employer that invited WhatsApp
+    applications. It is separate from email: an invitation alone is enough, and it is limited to
+    a few a NZ day, once per employer, never to a blocked one, and only in auto mode."""
+    if not notify_service.configured(settings):
+        return 0
+    blocked = outreach_repo.blocked(conn, profile_id)
+    speculative_on = prospects_on(conn, profile_id)
+    queued = 0
+    since = now - EMPLOYER_WHATSAPP_WINDOW
+    for row in outbox_repo.employer_candidates(conn, profile_id, since):
+        if row["company_id"] is None or row["company_id"] in blocked or row["resume_id"] is None:
+            continue
+        if row["kind"] == "speculative" and not speculative_on:
+            continue
+        if outbox_repo.has_employer_whatsapp(conn, row["id"]):
+            continue
+        if outbox_repo.employer_whatsapp_taken(conn, profile_id, row["company_id"]):
+            continue
+        invitation = _employer_invitation(conn, row)
+        if invitation is None:
+            continue
+        sent_today = outbox_repo.employer_whatsapp_on_day(
+            conn, profile_id, nz_day_start(now), nz_day_start(now + timedelta(days=1))
+        )
+        if sent_today >= EMPLOYER_WHATSAPP_PER_DAY:
+            break  # the rest wait for the next NZ day
+        number, invited_in = invitation
+        try:
+            outbox_service.queue_employer_whatsapp(conn, profile_id, row["id"], number,
+                                                   invited_in, settings, now)
+        except AppError:
+            logger.warning("Could not queue the employer WhatsApp", exc_info=True)
+            continue
+        conn.commit()
+        queued += 1
+    return queued
+
+
 def _queue_speculative(conn, settings, profile_id, row, now) -> int:
     """A speculative enquiry goes to the address the employer published. There is no advert,
     job site, contact lookup or apply-yourself step, and it never waits for one."""
@@ -271,6 +328,8 @@ def _queue_speculative(conn, settings, profile_id, row, now) -> int:
         return 0
     address = outbox_service.suggested_address(conn, row)
     if address is None:
+        if outbox_repo.has_open_employer_whatsapp(conn, row["id"]):
+            return 0  # the employer's WhatsApp carries the enquiry, so it stays open
         outbox_repo.set_outcome(conn, row["id"], "closed")
         events_repo.add(conn, "note", application_id=row["id"],
                         payload={"text": "Closed: no email address published"})
@@ -298,9 +357,10 @@ def _queue_emails(conn, settings, profile_id, now, contact_tools: ContactTools |
             queued += _queue_speculative(conn, settings, profile_id, row, now)
             continue
         if applies_on_site_only(row["description"] or "", row["url"]):
-            _notify_apply_yourself(conn, settings, profile_id, row,
-                                   "The advert asks for applications on the job site only, "
-                                   "so apply on the job site from the Outbox.")
+            if not outbox_repo.has_open_employer_whatsapp(conn, row["id"]):
+                _notify_apply_yourself(conn, settings, profile_id, row,
+                                       "The advert asks for applications on the job site only, "
+                                       "so apply on the job site from the Outbox.")
             continue
         address = outbox_service.suggested_address(conn, row)
         waiting = (address is None and _contacts_unchecked(conn, row["company_id"])
@@ -313,6 +373,8 @@ def _queue_emails(conn, settings, profile_id, now, contact_tools: ContactTools |
                 address = outbox_service.suggested_address(conn, row)
             if address is None and _contacts_unchecked(conn, row["company_id"]):
                 continue  # the employer's site is not read yet; try again on a later pass
+        if address is None and outbox_repo.has_open_employer_whatsapp(conn, row["id"]):
+            continue  # the employer's WhatsApp carries the application: no apply-yourself update
         if address is None:
             # The same reason the Outbox's contacts list gives for this application.
             contact_row = outbox_repo.contact_rows(conn, profile_id,
@@ -347,6 +409,8 @@ def run(conn: psycopg.Connection, settings: Settings, now: datetime,
             report["auto_approved"] += _approve_jobs(conn, settings, profile_id, options, now,
                                                       contact_tools)
             report["auto_resumes"] += _approve_resumes(conn, profile_id)
+            # WhatsApp first, so a row queued in this pass is seen by the email queueing below.
+            report["auto_queued"] += _queue_employer_whatsapp(conn, settings, profile_id, now)
             report["auto_queued"] += _queue_emails(conn, settings, profile_id, now,
                                                    contact_tools)
         except AppError:

@@ -8,6 +8,10 @@ from uuid import UUID
 import psycopg
 from psycopg.types.json import Jsonb
 
+# The error an employer WhatsApp row is failed with when the send may have happened, so it is
+# not sent again. It counts as taken for the employer and toward the daily cap.
+UNCONFIRMED_SEND = "Could not confirm the WhatsApp was sent; check your phone before trying again"
+
 _JOB = """
     from applications a
     join jobs j on j.id = a.job_id
@@ -65,6 +69,21 @@ def contact_rows(
     ).fetchall()
 
 
+def emailed_application_ids(conn: psycopg.Connection, application_ids: list[UUID]) -> set[UUID]:
+    """The applications whose application email was sent (a queued or failed one does not count)."""
+    if not application_ids:
+        return set()
+    rows = conn.execute(
+        """
+        select distinct application_id from outbox
+        where application_id = any(%s) and kind = 'application' and channel = 'email'
+          and status = 'sent'
+        """,
+        (application_ids,),
+    ).fetchall()
+    return {row["application_id"] for row in rows}
+
+
 def first_application_addresses(
     conn: psycopg.Connection, application_ids: list[UUID]
 ) -> dict[UUID, str]:
@@ -77,7 +96,7 @@ def first_application_addresses(
     rows = conn.execute(
         """
         select application_id, to_address from outbox
-        where application_id = any(%s) and kind = 'application'
+        where application_id = any(%s) and kind = 'application' and channel = 'email'
           and status in ('queued', 'draft', 'sent', 'failed')
         order by scheduled_at desc, id
         """,
@@ -87,6 +106,16 @@ def first_application_addresses(
     for row in rows:
         found.setdefault(row["application_id"], row["to_address"])
     return found
+
+
+def whatsapp_invite_fact(conn: psycopg.Connection, company_id: UUID) -> str | None:
+    """The WhatsApp number the employer's own website invites applications to, if any."""
+    row = conn.execute(
+        "select value from company_facts where company_id = %s and field = 'whatsapp_invite' "
+        "order by fetched_at desc limit 1",
+        (company_id,),
+    ).fetchone()
+    return row["value"] if row else None
 
 
 def company_emails(conn: psycopg.Connection, company_id: UUID | None) -> list[str]:
@@ -135,16 +164,17 @@ def queue(
     reply_to_message_id: str | None,
     scheduled_at: datetime,
     status: str = "queued",
+    channel: str = "email",
 ) -> UUID:
     return conn.execute(
         """
         insert into outbox (application_id, channel, kind, to_address, subject, body,
                             attachment_path, attachment_name, reply_to_message_id, scheduled_at,
                             status)
-        values (%s, 'email', %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         returning id
         """,
-        (application_id, kind, to, subject, body,
+        (application_id, channel, kind, to, subject, body,
          str(attachment_path) if attachment_path else None, attachment_name,
          reply_to_message_id, scheduled_at, status),
     ).fetchone()["id"]
@@ -195,7 +225,8 @@ def next_due(conn: psycopg.Connection, now: datetime, skip: list[str]) -> dict |
         from outbox o
         join applications a on a.id = o.application_id
         join jobs j on j.id = a.job_id
-        where o.status = 'queued' and o.scheduled_at <= %s and o.id <> all(%s::uuid[])
+        where o.status = 'queued' and o.channel = 'email'
+          and o.scheduled_at <= %s and o.id <> all(%s::uuid[])
         order by case when a.kind = 'speculative' then 1 else 0 end, o.scheduled_at, o.id
         limit 1
         """,
@@ -254,7 +285,7 @@ def sent_since(conn: psycopg.Connection, profile_id: UUID | str, since: datetime
     return conn.execute(
         """
         select count(*) as n from outbox o join applications a on a.id = o.application_id
-        where a.profile_id = %s and o.status = 'sent' and o.sent_at >= %s
+        where a.profile_id = %s and o.channel = 'email' and o.status = 'sent' and o.sent_at >= %s
         """,
         (profile_id, since),
     ).fetchone()["n"]
@@ -263,7 +294,7 @@ def sent_since(conn: psycopg.Connection, profile_id: UUID | str, since: datetime
 def first_sent(conn: psycopg.Connection, application_id: UUID | str) -> dict | None:
     return conn.execute(
         "select * from outbox where application_id = %s and kind = 'application' "
-        "and status = 'sent' order by sent_at limit 1",
+        "and channel = 'email' and status = 'sent' order by sent_at limit 1",
         (application_id,),
     ).fetchone()
 
@@ -373,7 +404,8 @@ def awaiting_reply(conn: psycopg.Connection) -> list[dict[str, Any]]:
         left join companies c on c.id = j.company_id
         join lateral (
             select id, to_address from outbox
-            where application_id = a.id and kind = 'application' and status = 'sent'
+            where application_id = a.id and kind = 'application' and channel = 'email'
+              and status = 'sent'
             order by sent_at limit 1
         ) o on true
         where a.apply_method = 'email' and a.status in ('sent', 'followed_up')
@@ -409,6 +441,23 @@ def to_send_rows(conn: psycopg.Connection, profile_id: UUID | str) -> list[dict[
     ).fetchall()
 
 
+def employer_whatsapp_by_application(conn: psycopg.Connection,
+                                      profile_id: UUID | str) -> dict[UUID, dict[str, Any]]:
+    """The newest employer WhatsApp row of each application, whatever its status."""
+    rows = conn.execute(
+        """
+        select distinct on (o.application_id) o.application_id, o.status, o.to_address,
+               o.subject, o.error
+        from outbox o
+        join applications a on a.id = o.application_id
+        where a.profile_id = %s and o.channel = 'whatsapp'
+        order by o.application_id, o.scheduled_at desc, o.id desc
+        """,
+        (profile_id,),
+    ).fetchall()
+    return {row["application_id"]: row for row in rows}
+
+
 def outbox_rows(conn: psycopg.Connection, profile_id: UUID | str,
                 status: str) -> list[dict[str, Any]]:
     return conn.execute(
@@ -419,7 +468,7 @@ def outbox_rows(conn: psycopg.Connection, profile_id: UUID | str,
         join applications a on a.id = o.application_id
         join jobs j on j.id = a.job_id
         left join companies c on c.id = j.company_id
-        where a.profile_id = %s and o.status = %s
+        where a.profile_id = %s and o.channel = 'email' and o.status = %s
         order by o.scheduled_at
         """,
         (profile_id, status),
@@ -433,7 +482,8 @@ def waiting_rows(conn: psycopg.Connection, profile_id: UUID | str) -> list[dict[
                a.next_follow_up, j.title,
                j.url, coalesce(c.name, 'Unknown employer') as company,
                (select to_address from outbox
-                where application_id = a.id and kind = 'application' and status = 'sent'
+                where application_id = a.id and kind = 'application' and channel = 'email'
+                  and status = 'sent'
                 order by sent_at limit 1) as to_address
         {_JOB}
         where a.profile_id = %s and a.status in ('sent', 'followed_up')
@@ -467,6 +517,153 @@ def manual_follow_ups_due(conn: psycopg.Connection, today: date) -> list[dict[st
           and a.next_follow_up is not null and a.next_follow_up <= %s
         """,
         (today,),
+    ).fetchall()
+
+
+def employer_candidates(conn: psycopg.Connection, profile_id: UUID | str,
+                        since: datetime) -> list[dict[str, Any]]:
+    """Applications auto-approved since the given time that could carry an employer WhatsApp: the
+    advert's description and the employer, and the tailored resume the CV is taken from."""
+    return conn.execute(
+        f"""
+        select a.id, a.kind, j.description, j.company_id, a.resume_id,
+               coalesce(c.name, 'Unknown employer') as company, j.title
+        {_JOB}
+        where a.profile_id = %s and a.auto_approved_at >= %s
+          and a.status in ('approved', 'sent', 'followed_up')
+        order by a.updated_at desc, a.id
+        """,
+        (profile_id, since),
+    ).fetchall()
+
+
+def has_employer_whatsapp(conn: psycopg.Connection, application_id: UUID | str) -> bool:
+    """Whether this application already has an employer WhatsApp row, whatever its status."""
+    row = conn.execute(
+        "select exists (select 1 from outbox where application_id = %s and channel = 'whatsapp') "
+        "as found",
+        (application_id,),
+    ).fetchone()
+    return bool(row["found"])
+
+
+def employer_whatsapp_taken(conn: psycopg.Connection, profile_id: UUID | str,
+                            company_id: UUID) -> bool:
+    """Whether this employer already has a WhatsApp queued or sent, or one that may have been sent
+    and could not be confirmed. Other failed and cancelled ones do not count."""
+    row = conn.execute(
+        """
+        select exists (
+            select 1 from outbox o
+            join applications a on a.id = o.application_id
+            join jobs j on j.id = a.job_id
+            where a.profile_id = %s and j.company_id = %s and o.channel = 'whatsapp'
+              and (o.status in ('queued', 'sent')
+                   or (o.status = 'failed' and o.error = %s))
+        ) as found
+        """,
+        (profile_id, company_id, UNCONFIRMED_SEND),
+    ).fetchone()
+    return bool(row["found"])
+
+
+def employer_whatsapp_on_day(conn: psycopg.Connection, profile_id: UUID | str,
+                             start: datetime, end: datetime) -> int:
+    """The employer WhatsApps that count toward the daily cap on the NZ day from start to end:
+    queued ones by when they are scheduled, sent ones by when they were sent, and ones failed as
+    "could not confirm" by when they failed (outbox has no attempt time, so scheduled_at is it).
+    Other failed and cancelled rows do not count."""
+    return conn.execute(
+        """
+        select count(*) as n from outbox o join applications a on a.id = o.application_id
+        where a.profile_id = %(profile)s and o.channel = 'whatsapp'
+          and (
+            (o.status = 'queued' and o.scheduled_at >= %(start)s and o.scheduled_at < %(end)s)
+            or (o.status = 'sent' and o.sent_at >= %(start)s and o.sent_at < %(end)s)
+            or (o.status = 'failed' and o.error = %(unconfirmed)s
+                and o.scheduled_at >= %(start)s and o.scheduled_at < %(end)s)
+          )
+        """,
+        {"profile": profile_id, "start": start, "end": end, "unconfirmed": UNCONFIRMED_SEND},
+    ).fetchone()["n"]
+
+
+def has_open_employer_whatsapp(conn: psycopg.Connection, application_id: UUID | str) -> bool:
+    """Whether this application has an employer WhatsApp queued or sent: one that carries the
+    application, so no apply-yourself update is needed. Failed and cancelled rows do not."""
+    row = conn.execute(
+        "select exists (select 1 from outbox where application_id = %s and channel = 'whatsapp' "
+        "and status in ('queued', 'sent')) as found",
+        (application_id,),
+    ).fetchone()
+    return bool(row["found"])
+
+
+def cancel_employer_whatsapp(conn: psycopg.Connection, outbox_id: UUID | str, reason: str) -> None:
+    """The employer WhatsApp is not sent after all; the reason says why, in plain words. Only a
+    row still queued is changed, so a cancel made by the user is never overwritten."""
+    conn.execute(
+        "update outbox set status = 'cancelled', error = %s "
+        "where id = %s and status = 'queued'",
+        (reason, outbox_id),
+    )
+
+
+def mark_employer_applied(conn: psycopg.Connection, application_id: UUID | str,
+                         now: datetime) -> None:
+    """An employer WhatsApp went out, so the application is sent. Only an approved application
+    with no email or other apply method moves, so a queued email keeps its normal behaviour.
+    apply_method is left alone: the employer WhatsApp is not an apply method."""
+    conn.execute(
+        "update applications set status = 'sent', applied_at = %s, updated_at = now() "
+        "where id = %s and status = 'approved' and apply_method is null",
+        (now, application_id),
+    )
+
+
+def mark_sent_without_cv(conn: psycopg.Connection, outbox_id: UUID | str, note: str,
+                         now: datetime) -> None:
+    """The employer got the text but WhatsApp refused the CV. The employer counts as messaged."""
+    conn.execute(
+        "update outbox set status = 'sent', sent_at = %s, attempts = attempts + 1, error = %s "
+        "where id = %s",
+        (now, note, outbox_id),
+    )
+
+
+def employer_whatsapp_state(conn: psycopg.Connection,
+                              outbox_id: UUID | str) -> dict[str, Any] | None:
+    """The current state that decides whether an employer WhatsApp may still be sent: read fresh
+    just before each send, not from the start of the pass. None when the row is no longer queued."""
+    return conn.execute(
+        """
+        select a.status as application_status, p.auto_mode,
+               exists (select 1 from outreach_blocks b
+                       where b.profile_id = a.profile_id and b.company_id = j.company_id) as blocked
+        from outbox o
+        join applications a on a.id = o.application_id
+        join jobs j on j.id = a.job_id
+        join profiles p on p.id = a.profile_id
+        where o.id = %s and o.status = 'queued'
+        """,
+        (outbox_id,),
+    ).fetchone()
+
+
+def due_employer_whatsapp(conn: psycopg.Connection, now: datetime) -> list[dict[str, Any]]:
+    return conn.execute(
+        """
+        select o.id, o.application_id, a.profile_id, o.to_address, o.body, o.attachment_path,
+               o.attachment_name, o.subject,
+               coalesce(c.name, 'Unknown employer') as company
+        from outbox o
+        join applications a on a.id = o.application_id
+        join jobs j on j.id = a.job_id
+        left join companies c on c.id = j.company_id
+        where o.channel = 'whatsapp' and o.status = 'queued' and o.scheduled_at <= %s
+        order by o.scheduled_at, o.id
+        """,
+        (now,),
     ).fetchall()
 
 

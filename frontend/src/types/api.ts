@@ -524,6 +524,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/applications/{application_id}/whatsapp-opened": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Whatsapp Opened */
+        post: operations["whatsapp_opened_applications__application_id__whatsapp_opened_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/settings/phase4": {
         parameters: {
             query?: never;
@@ -763,7 +780,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "email" | "follow_up" | "whatsapp" | "reply" | "step" | "search";
+            kind: "email" | "follow_up" | "whatsapp" | "whatsapp_employer" | "reply" | "step" | "search";
             /**
              * At
              * Format: date-time
@@ -787,6 +804,8 @@ export interface components {
             job_source?: string | null;
             /** Address Source */
             address_source?: string | null;
+            /** Invited In */
+            invited_in?: ("the advert" | "their website") | null;
             /** Approved By */
             approved_by?: ("auto" | "you") | null;
             /** Follow Up Number */
@@ -814,6 +833,11 @@ export interface components {
             whatsapp_sent: number;
             /** Whatsapp Failed */
             whatsapp_failed: number;
+            /**
+             * Whatsapp To Employers
+             * @default 0
+             */
+            whatsapp_to_employers: number;
         };
         /** ActivityView */
         ActivityView: {
@@ -1162,6 +1186,13 @@ export interface components {
             missing_reason?: string | null;
             /** Checked At */
             checked_at?: string | null;
+            /** Whatsapp Numbers */
+            whatsapp_numbers?: components["schemas"]["WhatsAppNumber"][];
+            /**
+             * Emailed
+             * @default false
+             */
+            emailed: boolean;
         };
         /** CoverNoteUpdate */
         CoverNoteUpdate: {
@@ -1313,6 +1344,20 @@ export interface components {
             confidence: string;
             /** Source Url */
             source_url: string | null;
+        };
+        /**
+         * EmployerWhatsApp
+         * @description The WhatsApp the app queued or sent to the employer for this application.
+         */
+        EmployerWhatsApp: {
+            /** Status */
+            status: string;
+            /** To */
+            to?: string | null;
+            /** Invited In */
+            invited_in?: ("the advert" | "their website") | null;
+            /** Error */
+            error?: string | null;
         };
         /** EvidenceItem */
         EvidenceItem: {
@@ -1467,6 +1512,7 @@ export interface components {
             attempts: number;
             /** Error */
             error?: string | null;
+            employer_whatsapp?: components["schemas"]["EmployerWhatsApp"] | null;
         };
         /** OutboxSettings */
         OutboxSettings: {
@@ -2036,6 +2082,7 @@ export interface components {
              * @default
              */
             cover_note: string;
+            employer_whatsapp?: components["schemas"]["EmployerWhatsApp"] | null;
         };
         /** UpcomingEmail */
         UpcomingEmail: {
@@ -2101,11 +2148,8 @@ export interface components {
             title: string;
             /** Company */
             company: string;
-            /**
-             * Apply Method
-             * @enum {string}
-             */
-            apply_method: "email" | "manual";
+            /** Apply Method */
+            apply_method: ("email" | "manual") | null;
             /**
              * Application Kind
              * @default advert
@@ -2128,6 +2172,7 @@ export interface components {
             call_status?: string | null;
             /** Captured Email */
             captured_email?: string | null;
+            employer_whatsapp?: components["schemas"]["EmployerWhatsApp"] | null;
         };
         /** WaitingJob */
         WaitingJob: {
@@ -2151,6 +2196,18 @@ export interface components {
             me?: string | null;
             /** Error */
             error?: string | null;
+        };
+        /** WhatsAppNumber */
+        WhatsAppNumber: {
+            /** Number */
+            number: string;
+            /** Label */
+            label: string;
+        };
+        /** WhatsAppOpenedRequest */
+        WhatsAppOpenedRequest: {
+            /** Number */
+            number: string;
         };
         /** WhatsAppStatus */
         WhatsAppStatus: {
@@ -3234,6 +3291,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ContactRow"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    whatsapp_opened_applications__application_id__whatsapp_opened_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                application_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WhatsAppOpenedRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

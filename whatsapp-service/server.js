@@ -11,6 +11,8 @@ import makeWASocket, { DisconnectReason, useMultiFileAuthState } from "@whiskeys
 import pino from "pino";
 import QRCode from "qrcode";
 
+import { createEmployerSender, MAX_EMPLOYER_BODY_BYTES } from "./employer-guard.js";
+
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.WA_PORT || 3010);
 const TOKEN = process.env.WA_TOKEN || "";
@@ -21,6 +23,15 @@ const ALLOWED_TO = (process.env.WA_ALLOWED_TO || "")
   .filter(Boolean);
 const AUTH_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "auth");
 const MAX_BODY_BYTES = 20_000;
+// /send-employer is the only path to numbers other than the linked account's own. Its guard
+// (switch, token, checks and daily cap) lives in employer-guard.js, which has its own tests.
+const sendEmployer = createEmployerSender({
+  // It stays off unless WA_EMPLOYER_SEND=on, and needs WA_TOKEN.
+  enabled: process.env.WA_EMPLOYER_SEND === "on",
+  token: TOKEN,
+  sendMessage: (jid, content) => sock.sendMessage(jid, content),
+  isConnected: () => status.state === "connected",
+});
 
 const status = { state: "starting", qr: null, me: null, error: null };
 let sock = null;
@@ -77,13 +88,13 @@ function send(response, code, body) {
   response.end(data);
 }
 
-function readJson(request) {
+function readJson(request, limit = MAX_BODY_BYTES) {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
     request.on("data", (chunk) => {
       size += chunk.length;
-      if (size > MAX_BODY_BYTES) {
+      if (size > limit) {
         reject(new Error("too large"));
         request.destroy();
       } else {
@@ -139,6 +150,13 @@ const server = http.createServer(async (request, response) => {
   }
   if (request.method === "POST" && url.pathname === "/send") {
     return handleSend(request, response);
+  }
+  if (request.method === "POST" && url.pathname === "/send-employer") {
+    const answer = await sendEmployer({
+      authorization: request.headers.authorization,
+      readBody: () => readJson(request, MAX_EMPLOYER_BODY_BYTES),
+    });
+    return send(response, answer.status, answer.body);
   }
   if (request.method === "POST" && url.pathname === "/logout") {
     try {

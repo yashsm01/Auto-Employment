@@ -12,13 +12,14 @@ from app.core.errors import ProviderError
 from app.core.workdays import add_working_days, nz_day_start, nz_today
 from app.db.client import connect
 from app.providers.channels.smtp_sender import SmtpSender
-from app.providers.channels.whatsapp_service import WhatsAppService
+from app.providers.channels.whatsapp_service import ServiceError, WhatsAppService
 from app.providers.jobs.gmail_alerts import ImapMailReader
 from app.providers.voice.omnidim import OmniDimClient
 from app.repositories import calls_repo, events_repo, outbox_repo, outreach_repo
 from app.services import auto_service, calls_service, notify_service, outbox_service, source_service
 from app.services.contact_service import ContactTools
 from app.services.outbox_service import (
+    CANCELLED_BY,
     FOLLOW_UP_WORKING_DAYS,
     MAX_ATTEMPTS,
     RETRY_AFTER,
@@ -35,6 +36,10 @@ LOCK_KEY = 73_032_026
 
 class Sender(Protocol):
     def send(self, **email: Any) -> str: ...
+
+
+class WhatsAppEmployer(Protocol):
+    def send_employer(self, to: str, text: str, file_name: str, pdf: bytes) -> None: ...
 
 
 class ReplyReader(Protocol):
@@ -256,6 +261,146 @@ def _send_due(
     return sent, failed
 
 
+SWITCHED_OFF = "WhatsApp to employers is switched off in the WhatsApp service"
+SENT_WITHOUT_CV = "Sent without the CV: WhatsApp did not accept the CV"
+# The application states in which an employer WhatsApp may still go out.
+_OPEN_STATUSES = {"approved", "sent", "followed_up"}
+# The service refused the send, so a retry cannot change the answer: the row fails at once.
+_REFUSED = {400, 401, 403, 404}
+# The service did not take the request (not linked, or its cap is reached): a later try may work.
+_BUSY = {429, 503}
+
+
+def _employer_refusal(error: ServiceError) -> str | None:
+    """The plain reason a WhatsApp to an employer must not be retried, or None when it is not a
+    refusal."""
+    if error.status == 404:
+        return SWITCHED_OFF
+    if error.status in _REFUSED:
+        return error.detail or str(error)
+    return None
+
+
+def _cv_refused(error: ServiceError) -> bool:
+    """The text reached the employer but WhatsApp did not accept the CV."""
+    return error.status == 502 and "did not accept the CV" in error.detail
+
+
+def _stop_reason(state: dict[str, Any]) -> str | None:
+    """Why a queued employer WhatsApp must not be sent now, in plain words, or None to send."""
+    if state["blocked"]:
+        return "Cancelled: the employer is blocked."
+    if not state["auto_mode"]:
+        return "Cancelled: Auto mode is off."
+    if state["application_status"] not in _OPEN_STATUSES:
+        closed = "Cancelled: the job is no longer open."
+        return CANCELLED_BY.get(state["application_status"], closed)
+    return None
+
+
+def _record_employer_failure(
+    conn: psycopg.Connection, settings: Settings, row: dict[str, Any], outbox_id: str,
+    message: str, now: datetime, *, retry: bool,
+) -> bool:
+    """Records a failed employer WhatsApp. A retry waits 15 minutes, up to the attempt limit; any
+    other failure ends the row at once. Returns whether the row is now failed."""
+    if retry:
+        status = outbox_repo.record_failure(conn, outbox_id, message, MAX_ATTEMPTS,
+                                            now + RETRY_AFTER)
+    else:
+        status = outbox_repo.record_failure(conn, outbox_id, message, 1, now)
+    if status == "failed":
+        if message == outbox_repo.UNCONFIRMED_SEND:
+            text = (f"Could not confirm the WhatsApp to {row['company']} ({row['to_address']}) "
+                    "was sent. Check your phone before messaging them again.")
+        else:
+            text = f"Couldn't send WhatsApp to {row['company']}: {message}"
+        notify_service.notify(conn, settings, row["profile_id"], "send_failed", text,
+                              f"failed:{outbox_id}")
+    conn.commit()
+    return status == "failed"
+
+
+def _send_employer_whatsapp_due(
+    conn: psycopg.Connection, employer: WhatsAppEmployer, now: datetime, settings: Settings
+) -> tuple[int, int]:
+    """Sends the employer WhatsApp messages that are due, each with its CV. Not limited by the
+    daily email limit, and never followed up.
+
+    A send the service may have taken (a read timeout, a dropped connection, a text send that
+    returned 502, or any other error once the request went out) fails at once as "could not
+    confirm", so the employer is not messaged again. Only a send the service never took (it could
+    not be reached, not linked, or at its cap) is tried again later."""
+    sent = failed = 0
+    for row in outbox_repo.due_employer_whatsapp(conn, now):
+        outbox_id = str(row["id"])
+        # Read fresh, so a block, Auto mode change, reply or user cancel made during this pass
+        # still stops it. The read ends its transaction before the HTTP call.
+        state = outbox_repo.employer_whatsapp_state(conn, outbox_id)
+        conn.commit()
+        if state is None:
+            continue  # no longer queued: the user or another change has settled it
+        stop = _stop_reason(state)
+        if stop is not None:
+            outbox_repo.cancel_employer_whatsapp(conn, outbox_id, stop)
+            conn.commit()
+            continue
+        # The PDF is read before any request, so a failure here means nothing was sent.
+        path = outbox_service.attachment(row)
+        try:
+            if path is None or not path.is_file():
+                raise ProviderError("whatsapp", "the resume PDF is missing; regenerate it")
+            pdf = path.read_bytes()
+        except (ProviderError, OSError) as error:
+            failed += _record_employer_failure(conn, settings, row, outbox_id, str(error), now,
+                                               retry=True)
+            continue
+        try:
+            employer.send_employer(row["to_address"], row["body"],
+                                   row["attachment_name"] or "CV.pdf", pdf)
+        except ServiceError as error:
+            if _cv_refused(error):
+                outbox_repo.mark_sent_without_cv(conn, outbox_id, SENT_WITHOUT_CV, now)
+                outbox_repo.mark_employer_applied(conn, row["application_id"], now)
+                notify_service.notify(
+                    conn, settings, row["profile_id"], "employer_whatsapp",
+                    f"Sent WhatsApp to {row['company']} ({row['to_address']}), but WhatsApp "
+                    "did not accept the CV.",
+                    f"employer-whatsapp:{row['application_id']}:{outbox_id}",
+                )
+                conn.commit()
+                sent += 1
+                continue
+            if not error.reached or error.status in _BUSY:
+                failed += _record_employer_failure(conn, settings, row, outbox_id, str(error),
+                                                   now, retry=True)
+                continue
+            reason = _employer_refusal(error) or outbox_repo.UNCONFIRMED_SEND
+            failed += _record_employer_failure(conn, settings, row, outbox_id, reason, now,
+                                               retry=False)
+            continue
+        except Exception:
+            # The request went out before this failed, so the employer may have the message.
+            logger.warning("An employer WhatsApp may have gone out unconfirmed", exc_info=True)
+            failed += _record_employer_failure(conn, settings, row, outbox_id,
+                                               outbox_repo.UNCONFIRMED_SEND, now, retry=False)
+            continue
+
+        outbox_repo.mark_sent(conn, outbox_id, None, now)
+        outbox_repo.mark_employer_applied(conn, row["application_id"], now)
+        events_repo.add(conn, "note", application_id=row["application_id"], payload={
+            "text": f"WhatsApp and CV sent to {row['company']} ({row['to_address']})"})
+        notify_service.notify(
+            conn, settings, row["profile_id"], "employer_whatsapp",
+            f"Sent WhatsApp and CV to {row['company']} ({row['to_address']}) because they "
+            "invited WhatsApp applications.",
+            f"employer-whatsapp:{row['application_id']}:{outbox_id}",
+        )
+        conn.commit()
+        sent += 1
+    return sent, failed
+
+
 def process_outbox(
     settings: Settings,
     sender: Sender | None = None,
@@ -340,6 +485,12 @@ def _run(
             settings.email_smtp_host, settings.email_smtp_port, settings.email_address, password
         )
         report["sent"], report["failed"] = _send_due(conn, smtp, now, settings)
+    if whatsapp is not None:
+        employer_sent, employer_failed = _send_employer_whatsapp_due(
+            conn, whatsapp, now, settings
+        )
+        report["sent"] += employer_sent
+        report["failed"] += employer_failed
     if omni is not None:
         report["call_results"] = calls_service.poll_results(conn, settings, omni, now)
         report["calls"] = calls_service.dispatch_due(conn, settings, omni, now)

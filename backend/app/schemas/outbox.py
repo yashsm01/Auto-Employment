@@ -25,6 +25,15 @@ class FollowUpSettings(BaseModel):
     mode: Literal["auto", "ask"] = "auto"
 
 
+class EmployerWhatsApp(BaseModel):
+    """The WhatsApp the app queued or sent to the employer for this application."""
+
+    status: str
+    to: str | None = None
+    invited_in: Literal["the advert", "their website"] | None = None
+    error: str | None = None
+
+
 class ToSendItem(BaseModel):
     application_id: UUID
     title: str
@@ -34,6 +43,7 @@ class ToSendItem(BaseModel):
     job_url: str | None = None
     pdf_url: str | None = None
     cover_note: str = ""
+    employer_whatsapp: EmployerWhatsApp | None = None
 
 
 class OutboxItem(BaseModel):
@@ -48,13 +58,15 @@ class OutboxItem(BaseModel):
     scheduled_at: datetime
     attempts: int
     error: str | None = None
+    employer_whatsapp: EmployerWhatsApp | None = None
 
 
 class WaitingItem(BaseModel):
     application_id: UUID
     title: str
     company: str
-    apply_method: Literal["email", "manual"]
+    # None when the only thing sent is the employer WhatsApp: no apply method was used.
+    apply_method: Literal["email", "manual"] | None
     application_kind: Literal["advert", "speculative"] = "advert"
     to: str | None = None
     applied_at: datetime | None = None
@@ -64,6 +76,7 @@ class WaitingItem(BaseModel):
     job_url: str | None = None
     call_status: str | None = None
     captured_email: str | None = None
+    employer_whatsapp: EmployerWhatsApp | None = None
 
 
 class DoneItem(BaseModel):

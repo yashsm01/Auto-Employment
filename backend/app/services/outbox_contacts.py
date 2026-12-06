@@ -6,13 +6,14 @@ from uuid import UUID
 
 import psycopg
 
-from app.core.errors import NotFound
+from app.core.errors import BadRequest, NotFound
 from app.core.urls import safe_url
+from app.core.whatsapp_invite import nz_mobile
 from app.core.workdays import NZ_TIME
 from app.providers.company.website_reader import is_allowed_url
-from app.repositories import outbox_repo
+from app.repositories import events_repo, outbox_repo
 from app.schemas.contacts import EmployerContacts
-from app.schemas.outbox_contacts import ContactRow, OutboxContacts
+from app.schemas.outbox_contacts import ContactRow, OutboxContacts, WhatsAppNumber
 from app.services import contact_service, outbox_service
 from app.services.advert_contact import AdvertContact, advert_contact, applies_on_site_only
 from app.services.contact_service import ContactTools
@@ -45,8 +46,27 @@ def find_contacts(
     return _build(conn, refreshed)[0]
 
 
+def record_whatsapp_opened(
+    conn: psycopg.Connection, profile_id: UUID, application_id: UUID, number: str
+) -> None:
+    """Note in the application's history that the user opened WhatsApp to message this number."""
+    found = outbox_repo.contact_rows(conn, profile_id, application_id=application_id)
+    if not found:
+        raise NotFound("Application not found")
+    mobile = nz_mobile(number)
+    if mobile is None:
+        raise BadRequest("Only NZ mobile numbers can be messaged on WhatsApp")
+    events_repo.add(
+        conn,
+        "note",
+        application_id=application_id,
+        payload={"text": f"You opened WhatsApp to message {found[0]['company']} ({mobile})"},
+    )
+
+
 def _build(conn: psycopg.Connection, found: list[dict[str, Any]]) -> list[ContactRow]:
     addresses = outbox_repo.first_application_addresses(conn, [row["id"] for row in found])
+    emailed = outbox_repo.emailed_application_ids(conn, [row["id"] for row in found])
     contacts: dict[UUID, EmployerContacts] = {}
     result = []
     for row in found:
@@ -56,6 +76,7 @@ def _build(conn: psycopg.Connection, found: list[dict[str, Any]]) -> list[Contac
         details = contacts[company_id] if company_id is not None else EmployerContacts()
         address_used = addresses.get(row["id"])
         known = address_used or outbox_service.suggested_address(conn, row)
+        advert = _advert(row)
         result.append(ContactRow(
             application_id=row["id"],
             title=row["title"],
@@ -64,14 +85,31 @@ def _build(conn: psycopg.Connection, found: list[dict[str, Any]]) -> list[Contac
             status=row["status"],
             hiring_emails=details.hiring_emails,
             emails=details.emails,
-            advert_contact=_advert(row),
+            advert_contact=advert,
             phone=details.phone,
             phone_source=details.phone_source,
             address_used=address_used,
             missing_reason=None if known else missing_reason(row),
             checked_at=row["contacts_checked_at"],
+            whatsapp_numbers=_whatsapp_numbers(details.phone, advert),
+            emailed=row["id"] in emailed,
         ))
     return result
+
+
+def _whatsapp_numbers(
+    company_phone: str | None, advert: AdvertContact | None
+) -> list[WhatsAppNumber]:
+    """The NZ mobiles among the company phone and the advert contact's phone, each number once."""
+    candidates = [(company_phone, "Company phone")]
+    if advert and advert.phone:
+        candidates.append((advert.phone, advert.name or "Advert contact"))
+    numbers: list[WhatsAppNumber] = []
+    for raw, label in candidates:
+        number = nz_mobile(raw)
+        if number and all(item.number != number for item in numbers):
+            numbers.append(WhatsAppNumber(number=number, label=label))
+    return numbers
 
 
 def _advert(row: dict[str, Any]) -> AdvertContact | None:

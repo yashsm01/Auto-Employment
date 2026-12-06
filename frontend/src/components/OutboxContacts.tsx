@@ -1,7 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
-import { type ContactRow, findContacts, getOutboxContacts } from "../api/outbox";
+import {
+  type ContactRow,
+  findContacts,
+  getOutboxContacts,
+  recordWhatsAppOpened,
+} from "../api/outbox";
+import { whatsappMessage } from "../lib/whatsapp";
 import { ErrorNotice } from "./Notice";
 
 const checkedFormat = new Intl.DateTimeFormat("en-NZ", {
@@ -34,9 +40,61 @@ function EmailLine({ label, emails }: { label: string; emails: string[] }) {
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
       <span className="font-semibold">{label}</span>
       {emails.map((email) => (
-        <span key={email}>{email}</span>
+        <span key={email} className="break-all">{email}</span>
       ))}
     </div>
+  );
+}
+
+/** The digits of a phone number, with a leading 0 written as 64, so 021… and +6421… compare equal. */
+function sameNumberKey(number: string): string {
+  const digits = number.replace(/\D/g, "");
+  return digits.startsWith("0") ? `64${digits.slice(1)}` : digits;
+}
+
+function WhatsAppLink({ row, number }: { row: ContactRow; number: string }) {
+  const message = encodeURIComponent(whatsappMessage(row));
+  return (
+    <a
+      className="font-semibold text-brand-dark"
+      href={`https://wa.me/${number.replace("+", "")}?text=${message}`}
+      target="_blank"
+      rel="noopener noreferrer"
+      aria-label={`Send on WhatsApp to ${row.company} (${number})`}
+      onClick={() => {
+        recordWhatsAppOpened(row.application_id, number).catch((error: unknown) =>
+          console.error("Could not record the WhatsApp link", error),
+        );
+      }}
+    >
+      Send on WhatsApp
+    </a>
+  );
+}
+
+function PhoneLine({ row }: { row: ContactRow }) {
+  const numbers = row.whatsapp_numbers ?? [];
+  const phone = row.phone;
+  const onPhone = phone ? numbers.find((n) => sameNumberKey(n.number) === sameNumberKey(phone)) : undefined;
+  const others = numbers.filter((n) => n !== onPhone);
+
+  return (
+    <>
+      {phone && (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="font-semibold">Phone</span>
+          <span className="break-all">{phone}</span>
+          {row.phone_source && <SourceTag>{phoneSourceLabel(row.phone_source)}</SourceTag>}
+          {onPhone && <WhatsAppLink row={row} number={onPhone.number} />}
+        </div>
+      )}
+      {others.map(({ number, label }) => (
+        <div key={number} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="text-muted">{label}</span>
+          <WhatsAppLink row={row} number={number} />
+        </div>
+      ))}
+    </>
   );
 }
 
@@ -86,13 +144,7 @@ function ContactCard({ row }: { row: ContactRow }) {
         </div>
       )}
 
-      {row.phone && (
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="font-semibold">Phone</span>
-          <span>{row.phone}</span>
-          {row.phone_source && <SourceTag>{phoneSourceLabel(row.phone_source)}</SourceTag>}
-        </div>
-      )}
+      <PhoneLine row={row} />
 
       {row.address_used && <p className="m-0">Address used: {row.address_used}</p>}
       {row.missing_reason && <p className="m-0 text-warn">{row.missing_reason}</p>}

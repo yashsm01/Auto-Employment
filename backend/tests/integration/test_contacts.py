@@ -456,3 +456,63 @@ def test_no_row_lock_is_held_while_employer_pages_and_ai_checks_run(conn, databa
     assert reader.free_during_reads == [True, True, True]
     assert recruiter.free_during_checks == [True, True]
     assert contact_service.view(conn, company_id).emails == ["info@example.co.nz"]
+
+
+WHATSAPP_INVITE = "WhatsApp your CV to 021 555 0101."
+
+
+def _fact_rows(conn, company_id, field: str) -> list[dict]:
+    return conn.execute(
+        "select value, source, source_url from company_facts "
+        "where company_id = %s and field = %s",
+        (company_id, field),
+    ).fetchall()
+
+
+def test_a_whatsapp_invitation_on_the_site_is_stored_as_a_company_fact(conn):
+    company_id = _company(conn)
+    pages = {HOME: HOME_TEXT, CONTACT: CONTACT_TEXT, CAREERS: f"{CAREERS_TEXT}\n{WHATSAPP_INVITE}"}
+    contact_service.lookup(conn, company_id, _tools(FakeReader(pages)), NOW)
+    conn.commit()
+
+    rows = _fact_rows(conn, company_id, "whatsapp_invite")
+
+    assert [(row["value"], row["source"], row["source_url"]) for row in rows] == [
+        ("+64215550101", "website", CAREERS),
+    ]
+
+
+def test_a_plain_phone_number_on_the_site_is_not_a_whatsapp_invitation(conn):
+    company_id = _company(conn)
+    pages = {HOME: "Welcome to Example Ltd. Call us on 021 555 0101."}
+    contact_service.lookup(conn, company_id, _tools(FakeReader(pages)), NOW)
+    conn.commit()
+
+    assert _fact_rows(conn, company_id, "whatsapp_invite") == []
+
+
+def test_a_complete_read_without_the_whatsapp_invitation_clears_it(conn):
+    company_id = _company(conn)
+    careers = f"{CAREERS_TEXT}\n{WHATSAPP_INVITE}"
+    invited = {HOME: HOME_TEXT, CONTACT: CONTACT_TEXT, CAREERS: careers}
+    contact_service.lookup(conn, company_id, _tools(FakeReader(invited)), NOW)
+    conn.commit()
+    assert len(_fact_rows(conn, company_id, "whatsapp_invite")) == 1
+
+    contact_service.lookup(conn, company_id, _tools(FakeReader(_pages())), NOW, force=True)
+    conn.commit()
+
+    assert _fact_rows(conn, company_id, "whatsapp_invite") == []
+
+
+def test_the_whatsapp_invite_fact_is_never_listed_as_a_fact_or_contact(conn):
+    company_id = _company(conn)
+    pages = {HOME: HOME_TEXT, CONTACT: CONTACT_TEXT, CAREERS: f"{CAREERS_TEXT}\n{WHATSAPP_INVITE}"}
+    contact_service.lookup(conn, company_id, _tools(FakeReader(pages)), NOW)
+    conn.commit()
+
+    fields = {fact["field"] for fact in companies_repo.list_facts(conn, company_id)}
+    emails = contact_service.view(conn, company_id).emails
+
+    assert "whatsapp_invite" not in fields
+    assert "+64215550101" not in emails

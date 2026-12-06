@@ -14,6 +14,7 @@ from app.core.emails import find_emails
 from app.core.errors import NotFound, ProviderError
 from app.core.phones import nz_e164
 from app.core.urls import safe_url, without_fragment
+from app.core.whatsapp_invite import invited_numbers
 from app.providers.company.website_reader import PageReader, is_allowed_url
 from app.repositories import companies_repo, contacts_repo
 from app.schemas.contacts import EmployerContacts, Recruiter
@@ -33,6 +34,8 @@ NOT_SET_UP = "Website reading is not set up."
 RECRUITER_FAILED = "Could not check for a hiring contact."
 # What an employer's page says when it does not want unsolicited applications. Lowercase.
 NO_UNSOLICITED_FIELD = "no_unsolicited"
+# An NZ mobile an employer's page invites for WhatsApp or text applications, in +64 form.
+WHATSAPP_INVITE_FIELD = "whatsapp_invite"
 NO_UNSOLICITED_PHRASES = (
     "no unsolicited",
     "do not accept unsolicited",
@@ -292,6 +295,11 @@ def _store_site(
         companies_repo.upsert_website_fact(
             conn, company_id, NO_UNSOLICITED_FIELD, unsolicited[0], unsolicited[1], now
         )
+    for page in pages:
+        for number in invited_numbers(page.text):
+            companies_repo.upsert_website_fact(
+                conn, company_id, WHATSAPP_INVITE_FIELD, number, page.url, now
+            )
     linkedin = _linkedin(pages)
     if linkedin:
         contacts_repo.fill_linkedin(conn, company_id, linkedin[0])

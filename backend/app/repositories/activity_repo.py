@@ -45,7 +45,7 @@ def email_rows(conn: psycopg.Connection, profile_id: UUID | str,
                    j.external_id as job_external_id,
                    j.company_id, coalesce(c.name, 'Unknown employer') as company
             {_OUTBOX_JOB}
-            where a.profile_id = %s
+            where a.profile_id = %s and o.channel = 'email'
         ) e
         where (%s::timestamptz is null or e.at >= %s) and ({EMAIL_SCOPES[scope]})
         order by e.at desc, e.outbox_id
@@ -168,7 +168,8 @@ def summary_counts(conn: psycopg.Connection, profile_id: UUID | str,
         """
         select
           (select count(*) from outbox o join applications a on a.id = o.application_id
-            where a.profile_id = %(profile)s and o.kind <> 'follow_up' and o.status = 'sent'
+            where a.profile_id = %(profile)s and o.channel = 'email'
+              and o.kind <> 'follow_up' and o.status = 'sent'
               and (%(start)s::timestamptz is null
                    or coalesce(o.sent_at, o.scheduled_at) >= %(start)s)) as emails_sent,
           (select count(*) from outbox o join applications a on a.id = o.application_id
@@ -176,7 +177,7 @@ def summary_counts(conn: psycopg.Connection, profile_id: UUID | str,
               and (%(start)s::timestamptz is null
                    or coalesce(o.sent_at, o.scheduled_at) >= %(start)s)) as follow_ups_sent,
           (select count(*) from outbox o join applications a on a.id = o.application_id
-            where a.profile_id = %(profile)s and o.status = 'failed'
+            where a.profile_id = %(profile)s and o.channel = 'email' and o.status = 'failed'
               and left(o.error, 8) = 'Bounced:'
               and (%(start)s::timestamptz is null
                    or coalesce(o.sent_at, o.scheduled_at) >= %(start)s)) as bounces,
@@ -190,11 +191,41 @@ def summary_counts(conn: psycopg.Connection, profile_id: UUID | str,
           (select count(*) from notifications n
             where n.profile_id = %(profile)s and n.status = 'failed'
               and (%(start)s::timestamptz is null
-                   or coalesce(n.sent_at, n.created_at) >= %(start)s)) as whatsapp_failed
+                   or coalesce(n.sent_at, n.created_at) >= %(start)s))
+          + (select count(*) from outbox o join applications a on a.id = o.application_id
+            where a.profile_id = %(profile)s and o.channel = 'whatsapp' and o.status = 'failed'
+              and (%(start)s::timestamptz is null
+                   or coalesce(o.sent_at, o.scheduled_at) >= %(start)s)) as whatsapp_failed,
+          (select count(*) from outbox o join applications a on a.id = o.application_id
+            where a.profile_id = %(profile)s and o.channel = 'whatsapp' and o.status = 'sent'
+              and (%(start)s::timestamptz is null
+                   or coalesce(o.sent_at, o.scheduled_at) >= %(start)s)) as whatsapp_to_employers
         """,
         {"profile": profile_id, "start": start},
     ).fetchone()
     return dict(row)
+
+
+def employer_whatsapp_rows(conn: psycopg.Connection, profile_id: UUID | str,
+                           start: datetime | None) -> list[dict[str, Any]]:
+    """The WhatsApp messages the app queued or sent to employers, newest first."""
+    return conn.execute(
+        """
+        select o.application_id, o.status, o.to_address, o.subject, o.error,
+               coalesce(o.sent_at, o.scheduled_at) as at,
+               a.kind as application_kind, j.title as job_title,
+               coalesce(c.name, 'Unknown employer') as company
+        from outbox o
+        join applications a on a.id = o.application_id
+        join jobs j on j.id = a.job_id
+        left join companies c on c.id = j.company_id
+        where a.profile_id = %s and o.channel = 'whatsapp'
+          and (%s::timestamptz is null or coalesce(o.sent_at, o.scheduled_at) >= %s)
+        order by coalesce(o.sent_at, o.scheduled_at) desc, o.id
+        limit %s
+        """,
+        (profile_id, start, start, ROW_LIMIT),
+    ).fetchall()
 
 
 def queued_emails(conn: psycopg.Connection, profile_id: UUID | str) -> list[dict[str, Any]]:
@@ -206,7 +237,7 @@ def queued_emails(conn: psycopg.Connection, profile_id: UUID | str) -> list[dict
         join applications a on a.id = o.application_id
         join jobs j on j.id = a.job_id
         left join companies c on c.id = j.company_id
-        where a.profile_id = %s and o.status = 'queued'
+        where a.profile_id = %s and o.channel = 'email' and o.status = 'queued'
         order by o.scheduled_at, o.id
         """,
         (profile_id,),

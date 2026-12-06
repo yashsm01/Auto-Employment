@@ -12,7 +12,7 @@ from app.schemas.outbox import (
     OutcomeRequest,
     SendRequest,
 )
-from app.schemas.outbox_contacts import ContactRow, OutboxContacts
+from app.schemas.outbox_contacts import ContactRow, OutboxContacts, WhatsAppOpenedRequest
 from app.services import outbox_contacts, outbox_service
 from app.services.contact_service import ContactTools
 from app.workers.outbox_job import process_outbox
@@ -147,3 +147,14 @@ def find_contacts(
     )
     conn.commit()
     return row
+
+
+@router.post("/applications/{application_id}/whatsapp-opened")
+def whatsapp_opened(
+    application_id: UUID,
+    body: WhatsAppOpenedRequest,
+    conn: ConnDep,
+    profile_id: ProfileIdDep,
+) -> None:
+    outbox_contacts.record_whatsapp_opened(conn, profile_id, application_id, body.number)
+    conn.commit()

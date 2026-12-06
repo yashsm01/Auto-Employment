@@ -56,7 +56,7 @@ def add_job_post_facts(conn: psycopg.Connection, company_id: UUID, job: JobDraft
 # site_unreadable records a refused read: the employer is still unresearched.
 CONTACT_FIELDS = [
     "email", "hiring_email", "phone", "contact_page", "careers_page", "linkedin",
-    "no_unsolicited", "site_unreadable",
+    "no_unsolicited", "whatsapp_invite", "site_unreadable",
 ]
 
 
@@ -227,7 +227,8 @@ def list_facts(conn: psycopg.Connection, company_id: UUID) -> list[dict[str, Any
         """
         select field, value, source, confidence, source_url
         from company_facts
-        where company_id = %s and field not in ('site_unreadable', 'no_unsolicited')
+        where company_id = %s
+          and field not in ('site_unreadable', 'no_unsolicited', 'whatsapp_invite')
         order by field, fetched_at desc
         """,
         (company_id,),

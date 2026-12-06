@@ -2,7 +2,7 @@
 
 A personal tool that finds New Zealand jobs, scores them against your resume, researches employers, and tracks each job from shortlist to reply.
 
-**Current state: Phase 3.** It reads your resume, searches, scores, shortlists and researches employers. When you approve a job, it writes a tailored resume and cover note for you to review. Approved applications go to the Outbox, which can email them from your Gmail and follow up, once you switch sending on. Until you add your resume or a job source, it uses clearly labelled example jobs.
+**Current state: Phase 3.** It reads your resume, searches, scores, shortlists and researches employers. When you approve a job, it writes a tailored resume and cover note for you to review. Approved applications go to the Outbox, which can email them from your Gmail and follow up, once you switch sending on. An employer who invites WhatsApp applications can also get your CV on WhatsApp in Auto mode, and any other NZ mobile gets a one-tap WhatsApp link. Until you add your resume or a job source, it uses clearly labelled example jobs.
 
 ## Run it locally
 
@@ -128,9 +128,9 @@ The layout follows the New Zealand advice in that report, including Tahatu's CV 
 
 ### Email signature and WhatsApp
 
-Emails and follow-ups end with your name, then your phone and WhatsApp numbers from the builder's contact details. If the two numbers are the same, the line reads "Phone and WhatsApp". Otherwise there are separate Phone and WhatsApp lines. The PDF is unchanged.
+Emails and follow-ups end with your name, then your phone and WhatsApp numbers from the builder's contact details. If the two numbers are the same, the line reads "Phone and WhatsApp". Otherwise there are separate Phone and WhatsApp lines. A WhatsApp message to an employer ends with the same signature. The PDF is unchanged.
 
-The app never messages employers on WhatsApp. WhatsApp is only for your own updates, as described under [AI phone calls and WhatsApp updates](#ai-phone-calls-and-whatsapp-updates-phase-4).
+The app messages an employer on WhatsApp only when the advert or the employer's website invites WhatsApp applications, and only in Auto mode. Otherwise WhatsApp is for your own updates, or a one-tap link you press yourself. See [WhatsApp to employers](#whatsapp-to-employers) and [AI phone calls and WhatsApp updates](#ai-phone-calls-and-whatsapp-updates-phase-4).
 
 After updating the code, run `.venv\Scripts\python -m app.db.migrate` once in `backend` to add the resume builder columns and the skill decisions table.
 
@@ -217,6 +217,7 @@ The rules:
 - The Outbox is checked every 15 minutes while the backend is running.
 - Automatic replies such as "out of office" are ignored, so follow-ups continue.
 - A bounced email returns the job to "Ready to apply", so you can choose another address, and you get a WhatsApp update.
+- Each Outbox card shows an **Email** or **Job site** chip, and a **WhatsApp to employer** chip when one was queued or sent. The chip is amber while it waits, green when sent, red when it failed and grey when cancelled.
 
 **Nothing is sent until you switch it on.** Sending uses the same Gmail app password as reading alerts. Add this to `backend/.env` and restart the backend:
 
@@ -264,6 +265,8 @@ For each employer you save, the app shows its contact details: phone, email, web
 - "Could not read the website"
 - "Checked {d Mon yyyy}: no email on the site", for example "Checked 3 Nov 2026: no email on the site"
 
+Each NZ mobile in the list also has a **Send on WhatsApp** link, for one tap. Landlines get none. See [WhatsApp to employers](#whatsapp-to-employers).
+
 **Find contacts** reads the employer's website again at once. On the Employers page, a saved employer shows "Emailed {date}", "Replied" or "Do not contact" when it is blocked from enquiries.
 
 ## AI phone calls and WhatsApp updates (Phase 4)
@@ -295,7 +298,7 @@ OMNIDIM_AGENT_ID=your-agent-id
 
 When `EMAIL_ADDRESS` is set, OmniDimension also emails you a summary of each call. Each call costs about NZ$0.15–0.30 a minute.
 
-**WhatsApp updates.** These go only to you, through WhatsApp Web, which you link with a QR code on **Settings › WhatsApp**. Nothing is sent to employers on WhatsApp, because Meta's rules don't allow messaging people who haven't opted in.
+**WhatsApp updates.** These go to you, through WhatsApp Web, which you link with a QR code on **Settings › WhatsApp**. The same link also sends the employer messages described under [WhatsApp to employers](#whatsapp-to-employers), and nothing else goes to employers.
 
 You get an update for:
 - new shortlisted jobs
@@ -304,7 +307,8 @@ You get an update for:
 - follow-ups due
 - finished calls
 - emails that failed to send or bounced
-- Auto mode emails sent, and jobs it could not email because the advert or employer gives no address
+- Auto mode emails sent, and jobs it could not email because the advert or employer gives no address (not when the employer invited WhatsApp applications)
+- WhatsApp sent to an employer with your CV, sent without the CV, or one that could not be sent
 - the evening summary, at 18:00 (see Auto mode)
 
 To set it up:
@@ -330,12 +334,53 @@ WHATSAPP_TO=+6422XXXXXXX
 
 Some details:
 - The login is kept in `whatsapp-service/auth/`, which git ignores and which gives access to your WhatsApp, so never share it. **Unlink WhatsApp** removes it.
-- The service only messages the linked number. To send to another number of yours, start it with `WA_ALLOWED_TO=64XXXXXXXXX`.
+- The service only messages the linked number. To send to another number of yours, start it with `WA_ALLOWED_TO=64XXXXXXXXX`. Employer messages use their own route, described under WhatsApp to employers.
 - To require a token, start it with `WA_TOKEN=...` and put the same value in `WHATSAPP_SERVICE_TOKEN`.
+- The employer route's guard (its switch, token, message checks and daily cap) has automated tests that need no WhatsApp connection. Run them with `npm test` in `whatsapp-service/` (Node 20 or newer).
 - Messages to your own number arrive in "Message yourself" and may not ring. For alerts with sound, link a second WhatsApp number to the service and set `WHATSAPP_TO` (and `WA_ALLOWED_TO`) to your main number.
-- WhatsApp Web through Baileys isn't an official WhatsApp product, so keep it to these low-volume updates.
+- WhatsApp Web through Baileys isn't an official WhatsApp product, so keep it to low-volume messages: your updates, and the few employer messages allowed each day.
 
 After updating the code, run `.venv\Scripts\python -m app.db.migrate` once in `backend` to add the calls and notifications tables.
+
+### WhatsApp to employers
+
+Two things can reach an employer on WhatsApp. Both send your CV.
+
+**Automatic, when they invite it.** In Auto mode, the app sends an employer a WhatsApp only when their advert or their own website asks applicants to WhatsApp or text a New Zealand mobile to apply, for example "WhatsApp your CV to 021 123 4567". The message is your cover note, then "My CV is attached.", with your CV as a PDF.
+
+An invitation counts only when, in one sentence, the channel word (WhatsApp, whats app, text, txt, SMS), the NZ mobile and an applying word (apply, application, CV, résumé) sit together:
+
+- the NZ mobile is within 40 characters of the channel word, in the same sentence;
+- an applying word is within 60 characters of the channel word, in that sentence or the one before;
+- no negation (not, no, never, don't, do not, cannot, can't, won't) comes earlier in that sentence, before the channel word;
+- sentences end at `.`, `!` or `?` followed by a space or the end of the text, and at a line break. A dot inside a number, or in "e.g." or "i.e.", does not end one;
+- a sentence longer than 250 characters never counts, which keeps flattened page text (nav and footers run together) from matching.
+
+A number on its own does not count, and nor does "follow us on WhatsApp" or "join our WhatsApp group". A footer such as "Call or text 021 555 0101 to talk about the role. Apply on Seek." does not count either.
+
+- Only jobs that Auto mode approved in the last 7 days.
+- At most 5 employer WhatsApp messages a day (New Zealand day). The day's count is every employer WhatsApp that is queued (by its scheduled time), sent (by its sent time), or failed as "could not confirm" (by its failure time). Other failed and cancelled ones do not count.
+- One per employer. While a WhatsApp to them is queued, sent, or could not be confirmed, no other is queued.
+- Never to an employer you have blocked.
+- It does not need the email switch or an email address. The invitation alone is enough.
+- A WhatsApp that goes out moves its application to **Sent**, so the job leaves "Ready to apply". Nothing else is sent for it: no email follow-up, and no "apply on the job site" update.
+- A job whose employer WhatsApp is queued or sent does not get the "apply on the job site" update. If the WhatsApp is blocked, or the approval is older than 7 days, the update is sent as before.
+
+**Retries and "could not confirm".** A send is tried again every 15 minutes, up to three times, only when the service never took it: it could not be reached, WhatsApp is not linked (503), or the service's own cap is reached (429). A refusal (the service is switched off, a bad number, or a wrong token) fails at once with its reason.
+
+A send the service may have taken fails at once as "Could not confirm the WhatsApp was sent; check your phone before trying again". That is a read timeout, a dropped connection, the text send returning 502, or any other error after the request went out. Its update says: "Could not confirm the WhatsApp to {company} ({number}) was sent. Check your phone before messaging them again." It is not retried, and it counts as taken for that employer, so no other job at the employer is sent.
+
+An employer send waits up to 90 seconds for the service. The WhatsApp service also caps itself at 5 employer messages a day (New Zealand time), counting every send it began, including a text that may have gone. That count is kept in memory, so a restart resets it.
+
+To switch the automatic part on:
+
+1. Turn on WhatsApp updates (`WHATSAPP_ENABLED=true` and `WHATSAPP_TO`), and link the service (see above).
+2. Start the service with both `WA_EMPLOYER_SEND=on` and `WA_TOKEN=...`. Without both, it stays off.
+3. In `backend/.env`, set `WHATSAPP_SERVICE_TOKEN` to the same token, then restart the backend.
+
+**Which number employers see.** The message comes from the WhatsApp number linked to the service, under **Settings › WhatsApp**. That is the number an employer sees. It is not the WhatsApp number in the Resume builder. To use another number, link it there.
+
+**One tap, for every other NZ mobile.** On the Outbox, under **Contacts**, each NZ mobile for an employer (the company phone and the advert contact's phone) has a **Send on WhatsApp** link. It opens WhatsApp with a short message ready. Attach your CV yourself (the **Download PDF** link is on the job's Outbox card), then press send. Pressing the link adds "You opened WhatsApp to message {company} ({number})" to the Activity page. The app does not send these messages, and opening the link does not prove one was sent. Landlines get no link.
 
 ## Auto mode (Phase 5)
 
@@ -343,7 +388,7 @@ Auto mode acts for you, so it's off until you switch it on under **Auto mode** o
 
 1. approves shortlisted jobs that score at least your **Minimum score** (default 80), up to **Jobs a day** (default 5), best first. This starts tailoring, and deep search if that's on.
 2. approves the tailored resume, but only for jobs auto mode approved itself, never for jobs you approved by hand.
-3. queues the application email when the advert or the employer's public record gives an address. Auto mode looks up the employer's website first when the advert gives none (see below). Adverts that say to apply on the job site only are never queued by auto mode. Jobs still without an address stay in the Outbox under "Ready to apply", and you get a WhatsApp update.
+3. queues the application email when the advert or the employer's public record gives an address. Auto mode looks up the employer's website first when the advert gives none (see below). Adverts that say to apply on the job site only are never queued by auto mode. Jobs still without an address stay in the Outbox under "Ready to apply", and you get a WhatsApp update, unless the employer invited WhatsApp applications (see [WhatsApp to employers](#whatsapp-to-employers)).
 
 Everything after that follows the normal rules:
 - emails still need `EMAIL_SEND_ENABLED=true` and stay within the daily send limit
@@ -351,7 +396,7 @@ Everything after that follows the normal rules:
 
 **Waiting for contact details.** As soon as auto mode approves a job, it looks up the employer's website. If the advert gives no address, auto mode waits for that lookup for up to 24 hours after the approval. A website that could not be read is tried again at most once an hour. After 24 hours, or straight away when the employer has no website or its site was already checked, the job waits under "Ready to apply" and you are told to apply on the job site.
 
-**Adverts to apply for on the job site.** An advert that says to apply on the job site only, for example "apply online only", "please do not contact" or a jobs.govt.nz link, is never emailed by auto mode. You get a WhatsApp update to apply on the site yourself. **Queue email** on the Outbox refuses them too.
+**Adverts to apply for on the job site.** An advert that says to apply on the job site only, for example "apply online only", "please do not contact" or a jobs.govt.nz link, is never emailed by auto mode. You get a WhatsApp update to apply on the site yourself, unless the employer invited WhatsApp applications; the invitation is still acted on. **Queue email** on the Outbox refuses them too.
 
 **Changing your areas** closes the jobs you have found or shortlisted that are outside the new areas. Each one shows the note "Outside your areas".
 
@@ -371,7 +416,7 @@ Everything after that follows the normal rules:
 
 **Still needs you:**
 - **Adverts that ask you to apply on the job site.** Neither auto mode nor **Queue email** emails them. Apply on the site, then press **I applied on the job site** on the Outbox.
-- **Jobs whose employer publishes no email.** They wait under "Ready to apply". The **Contacts** list on the Outbox gives the reason. Add an address, or apply another way.
+- **Jobs whose employer publishes no email.** They wait under "Ready to apply". The **Contacts** list on the Outbox gives the reason. Add an address, use the one-tap WhatsApp link, or apply another way.
 - **Running the migrations** (below) and restarting the backend before using these features.
 
 Auto mode needs your own uploaded resume, and it ignores example jobs. Switching it off stops new approvals, but emails already queued for adverts still go out; cancel them on the Outbox. Google Maps enquiries stop at once (see Google Maps employers above). The daily search and Google Maps outreach run for the first profile only. Each auto-approved job says "Approved by auto mode" in its Contact history. Without a Claude key, it sends your resume as it is with a short standard cover note.
@@ -384,17 +429,20 @@ Open **Activity** in the menu, after **Outbox and follow-ups**. It lists everyth
 
 - **Ranges:** Today (the New Zealand day), Last 7 days, and All.
 - **Filters:** All, Emails, WhatsApp, Follow-ups, Replies and Searches. Replies also lists bounced emails.
-- **Summary:** emails sent, follow-ups sent, replies, bounces, WhatsApp sent and WhatsApp failed. It counts the whole range, not just the filtered list.
+- **Summary:** seven figures: emails sent, follow-ups, replies, bounces, WhatsApp to you, WhatsApp to employers and failed. They count the whole range, not just the filtered list. "Failed" counts WhatsApp updates to you that did not send, and employer WhatsApps that failed. A failed WhatsApp to an employer shows on its own item.
 - **Items:**
   - **Email:** the status (sent, queued, draft, failed, bounced or cancelled), the time, the job title and company, the address, the subject, where the job came from, where the address was found, and whether auto mode or you approved it. A failed email shows its error.
   - **Follow-up:** the same, plus which follow-up it is.
   - **WhatsApp:** sent, queued or failed, the message, and the error when it failed. Your own number is never shown.
+  - **WhatsApp to employer:** sent, waiting, failed or cancelled, with the number, "invited in: the advert" or "invited in: their website", and the error or the reason it was cancelled.
   - **Reply or bounce:** with its job.
-  - **Auto mode steps:** approved by auto mode, skipped, and notes such as "Closed" or "Outside your areas". Shown under All only.
+  - **Auto mode steps:** approved by auto mode, skipped, and notes such as "Closed" or "Outside your areas". Shown under All only. The notes "WhatsApp queued to …" and "You opened WhatsApp to message …" are shown there too.
   - **Search:** what each source found, for example "Trade Me: not connected", how many jobs were shortlisted, and the Google Maps line.
 - **Coming up:** emails queued and when they go out, follow-ups due and when, and jobs approved but not emailed yet. Drafts are not listed there; they stay in the feed as "Draft waiting for you".
 
 Every job item links to the job's page. An address shown is one the app already holds: the employer's published one, or one you typed. The page shows the newest 200 items.
+
+Each item has a small icon for its channel: an envelope for email and replies, a speech bubble for WhatsApp, a magnifying glass for searches and a tick for auto mode steps. Its status chip is green for sent, amber for waiting, queued or draft, red for failed, bounced or error, and grey for the rest.
 
 ## Project docs
 

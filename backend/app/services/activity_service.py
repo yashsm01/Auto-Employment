@@ -12,6 +12,7 @@ from uuid import UUID
 
 import psycopg
 
+from app.core.whatsapp_invite import invited_in_from_subject
 from app.core.workdays import nz_day_start
 from app.repositories import activity_repo, outbox_repo
 from app.schemas.activity import (
@@ -43,7 +44,7 @@ _UUID_IN_TEXT = re.compile(
 _FILTER_KINDS = {
     "emails": {"email"},
     "follow_ups": {"follow_up"},
-    "whatsapp": {"whatsapp"},
+    "whatsapp": {"whatsapp", "whatsapp_employer"},
     "searches": {"search"},
 }
 # The email rows each filter needs (see activity_repo.EMAIL_SCOPES).
@@ -125,6 +126,21 @@ def _whatsapp_item(row: dict[str, Any], linked: dict[UUID, dict[str, Any]]) -> A
         job_title=application["job_title"] if application else None,
         company=application["company"] if application else None,
         text=row["text"],
+        error=row["error"],
+    )
+
+
+def _employer_whatsapp_item(row: dict[str, Any]) -> ActivityItem:
+    return ActivityItem(
+        kind="whatsapp_employer",
+        at=row["at"],
+        status=row["status"],
+        application_id=row["application_id"],
+        application_kind=row["application_kind"],
+        job_title=row["job_title"],
+        company=row["company"],
+        to=row["to_address"],
+        invited_in=invited_in_from_subject(row["subject"]),
         error=row["error"],
     )
 
@@ -235,6 +251,10 @@ def view(conn: psycopg.Connection, profile_id: UUID | str, range_: str, kind: st
             conn, profile_id, [app_id for app_id in linked_ids if app_id]
         )
         items += [_whatsapp_item(row, linked) for row in notifications]
+        items += [
+            _employer_whatsapp_item(row)
+            for row in activity_repo.employer_whatsapp_rows(conn, profile_id, start)
+        ]
 
     if kind in ("all", "replies"):
         items += [
