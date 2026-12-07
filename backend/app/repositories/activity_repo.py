@@ -9,7 +9,7 @@ from uuid import UUID
 import psycopg
 
 # Each list is read newest first and capped here, so a long history is never loaded whole.
-ROW_LIMIT = 200
+ROW_LIMIT = 1000
 # Which emails a feed filter needs, decided in SQL so the cap applies to the right rows.
 EMAIL_SCOPES = {
     "all": "true",

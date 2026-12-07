@@ -11,6 +11,7 @@ from app.core.deps import get_contact_tools, get_settings
 from app.core.errors import ProviderError
 from app.main import create_app
 from app.repositories import companies_repo, events_repo, outreach_repo, profiles_repo
+from app.schemas.employer import EmployerQuery
 from app.services import contact_service, employer_service
 from app.services.contact_service import ContactTools
 from tests.factories import NOW
@@ -319,7 +320,8 @@ def test_saved_employers_show_outreach_status(conn, database_url, tmp_path, send
     outreach_repo.block(conn, profile_id, manual, "manual")
     conn.commit()
 
-    items = {item.name: item for item in employer_service.list_saved(conn, profile_id).items}
+    listed = employer_service.list_saved(conn, profile_id, EmployerQuery(), 0)
+    items = {item.name: item for item in listed.items}
 
     assert items["Timaru Trades"].outreach_status == "emailed"
     assert items["Timaru Trades"].outreach_at == sent_at

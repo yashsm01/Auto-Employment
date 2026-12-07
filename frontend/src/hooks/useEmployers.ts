@@ -1,7 +1,8 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
   listEmployers,
+  type EmployerQuery,
   refreshContacts,
   removeEmployer,
   saveEmployer,
@@ -10,8 +11,13 @@ import {
   type SavedEmployers,
 } from "../api/employers";
 
-export const useSavedEmployers = () =>
-  useQuery({ queryKey: ["employers"], queryFn: listEmployers });
+// Keeps the previous page on screen while the next one loads.
+export const useSavedEmployers = (query: EmployerQuery) =>
+  useQuery({
+    queryKey: ["employers", query],
+    queryFn: () => listEmployers(query),
+    placeholderData: keepPreviousData,
+  });
 
 export const useEmployerSearch = () =>
   useMutation({
@@ -22,7 +28,8 @@ export const useEmployerSearch = () =>
 export function useSaveEmployer() {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: (place: NearbyEmployer) => saveEmployer(place),
+    mutationFn: ({ place, foundBy }: { place: NearbyEmployer; foundBy: string }) =>
+      saveEmployer(place, foundBy),
     onSettled: () => client.invalidateQueries({ queryKey: ["employers"] }),
   });
 }
@@ -32,7 +39,7 @@ export function useRefreshContacts() {
   return useMutation({
     mutationFn: (id: string) => refreshContacts(id),
     onSuccess: (contacts, id) =>
-      client.setQueryData<SavedEmployers>(["employers"], (current) =>
+      client.setQueriesData<SavedEmployers>({ queryKey: ["employers"] }, (current) =>
         current
           ? {
               ...current,

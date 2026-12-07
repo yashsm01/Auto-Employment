@@ -1,16 +1,23 @@
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useId } from "react";
 import { Link } from "react-router-dom";
 
 import {
   type ActivityItem,
   type ActivityKind,
+  type ActivityQuery,
   type ActivityRange,
+  type ActivityStatus,
   type ActivitySummary,
   type ActivityView,
 } from "../api/activity";
+import { PageHeader } from "../components/PageHeader";
 import { type Channel, ChannelIcon } from "../components/ChannelIcon";
 import { ErrorNotice } from "../components/Notice";
 import { type ChipTone, StatusChip } from "../components/StatusChip";
+import DataTable, { type Column } from "../components/list/DataTable";
+import FilterBar, { type FilterDef } from "../components/list/FilterBar";
+import Pager from "../components/list/Pager";
+import { pick, useListParams, type ListParams } from "../hooks/useListParams";
 import { useActivity } from "../hooks/useActivity";
 
 const timeOnly = new Intl.DateTimeFormat("en-NZ", {
@@ -30,24 +37,52 @@ const dayAndTime = new Intl.DateTimeFormat("en-NZ", {
 // Due dates arrive as plain days, so they are shown without a time zone shift.
 const dayOnly = new Intl.DateTimeFormat("en-NZ", { day: "numeric", month: "short", timeZone: "UTC" });
 
-const RANGES: [ActivityRange, string][] = [
+const PERIODS: [ActivityRange, string][] = [
   ["today", "Today"],
   ["week", "Last 7 days"],
   ["all", "All"],
 ];
-const FILTERS: [ActivityKind, string][] = [
-  ["all", "All"],
-  ["emails", "Emails"],
-  ["whatsapp", "WhatsApp"],
-  ["follow_ups", "Follow-ups"],
-  ["replies", "Replies"],
-  ["searches", "Searches"],
-];
+const PERIOD_VALUES: readonly ActivityRange[] = ["today", "week", "all"];
 const RANGE_NAMES: Record<ActivityRange, string> = {
   today: "Today",
   week: "Last 7 days",
   all: "All time",
 };
+const KIND_VALUES: readonly ActivityKind[] = [
+  "emails",
+  "follow_ups",
+  "whatsapp",
+  "replies",
+  "searches",
+];
+const STATUS_LABELS: Record<ActivityStatus, string> = {
+  sent: "Sent",
+  delivered: "Delivered",
+  queued: "Waiting",
+  draft: "Draft",
+  failed: "Failed",
+  bounced: "Bounced",
+  cancelled: "Cancelled",
+  replied: "Replied",
+  approved: "Approved",
+  skipped: "Skipped",
+  note: "Note",
+  ok: "Done",
+  error: "Search failed",
+};
+// A status the table does not name is still a filter (the search runs have `running`), so the
+// address keeps any status shaped like the API's.
+const STATUS_PATTERN = /^[a-z_]{1,30}$/;
+const DIRS = ["asc", "desc"] as const;
+const SEARCH_MAX_LENGTH = 100;
+const DEFAULT_PERIOD: ActivityRange = "week";
+
+/** The Status column's text. Statuses the table does not name are shown as written. */
+function statusText(status: string): string {
+  if (Object.hasOwn(STATUS_LABELS, status)) return STATUS_LABELS[status as ActivityStatus];
+  const text = status.replace(/_/g, " ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
 
 function plural(count: number, one: string, many: string) {
   return `${count} ${count === 1 ? one : many}`;
@@ -240,25 +275,14 @@ function SearchSources({ item }: { item: ActivityItem }) {
   );
 }
 
-function ActivityCard({ item, range }: { item: ActivityItem; range: ActivityRange }) {
-  const when =
-    range === "today" ? timeOnly.format(new Date(item.at)) : dayAndTime.format(new Date(item.at));
+/** The opened row: the message, the search read and its sources, the error and the details. */
+function ActivityDetail({ item }: { item: ActivityItem }) {
   const isEmail = item.kind === "email" || item.kind === "follow_up";
   const isEmployerWhatsApp = item.kind === "whatsapp_employer";
 
   return (
-    <li className="card flex flex-col gap-2">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <ChannelIcon channel={channelFor(item)} />
-          <StatusChip tone={statusTone(item)}>{statusLabel(item)}</StatusChip>
-          <time className="text-sm text-muted" dateTime={item.at}>
-            {when}
-          </time>
-        </div>
-        <SpeculativeTag kind={item.application_kind} />
-      </div>
-      <JobLink id={item.application_id} title={item.job_title} company={item.company} />
+    <div className="flex flex-col gap-2">
+      <SpeculativeTag kind={item.application_kind} />
       {(isEmail || isEmployerWhatsApp) && item.to && <Detail>to {item.to}</Detail>}
       {isEmployerWhatsApp && item.invited_in && <Detail>invited in: {item.invited_in}</Detail>}
       {isEmail && item.subject && <Detail>{item.subject}</Detail>}
@@ -271,7 +295,7 @@ function ActivityCard({ item, range }: { item: ActivityItem; range: ActivityRang
       )}
       {item.kind === "search" && <SearchSources item={item} />}
       {item.error && <span className="break-words text-sm text-bad">{item.error}</span>}
-    </li>
+    </div>
   );
 }
 
@@ -307,62 +331,151 @@ function ComingUp({ view }: { view: ActivityView }) {
   );
 }
 
+// Two rows of the same kind, job and time are one row, so the key is built from all of them.
+const rowKey = (item: ActivityItem) =>
+  `${item.kind}|${item.at}|${item.application_id ?? ""}|${item.subject ?? item.text ?? ""}`;
+
+function periodFrom(params: ListParams): ActivityRange {
+  return pick(params.value("period"), PERIOD_VALUES) ?? DEFAULT_PERIOD;
+}
+
+/** The activity request for the address. Values the API does not know are left out. */
+function activityQuery(params: ListParams): ActivityQuery {
+  // A hand-edited address can hold a longer search than the server accepts, so keep its start.
+  const q = params.value("q").slice(0, SEARCH_MAX_LENGTH).trim();
+  return {
+    range: periodFrom(params),
+    kind: pick(params.value("kind"), KIND_VALUES),
+    q: q || undefined,
+    status: STATUS_PATTERN.test(params.value("status")) ? params.value("status") : undefined,
+    dir: pick(params.value("dir"), DIRS) ?? "desc",
+    page: params.page > 1 ? params.page : undefined,
+  };
+}
+
 export default function Activity() {
-  const [range, setRange] = useState<ActivityRange>("today");
-  const [kind, setKind] = useState<ActivityKind>("all");
-  const { data, error, isPending } = useActivity(range, kind);
+  const params = useListParams();
+  const period = periodFrom(params);
+  const query = activityQuery(params);
+  const { data, error, isPending, isPlaceholderData } = useActivity(query);
+  const periodId = useId();
+  const filtered = Boolean(query.q || query.kind || query.status);
+
+  const columns: Column<ActivityItem>[] = [
+    {
+      key: "when",
+      header: "When",
+      sortKey: "at",
+      defaultDir: "desc",
+      className: "whitespace-nowrap",
+      cell: (item) => (
+        <time className="text-sm text-muted" dateTime={item.at}>
+          {period === "today"
+            ? timeOnly.format(new Date(item.at))
+            : dayAndTime.format(new Date(item.at))}
+        </time>
+      ),
+    },
+    {
+      key: "what",
+      header: "What",
+      cell: (item) => (
+        <span className="flex items-center gap-2">
+          <ChannelIcon channel={channelFor(item)} />
+          {statusLabel(item)}
+        </span>
+      ),
+    },
+    {
+      key: "job",
+      header: "Job or employer",
+      cell: (item) => (
+        <JobLink id={item.application_id} title={item.job_title} company={item.company} />
+      ),
+    },
+    {
+      key: "status",
+      header: "Status",
+      cell: (item) => (
+        <StatusChip tone={statusTone(item)}>{statusText(item.status)}</StatusChip>
+      ),
+    },
+  ];
+
+  const filterDefs: FilterDef[] = [
+    { name: "kind", label: "Type", options: data?.options.kind ?? [] },
+    { name: "status", label: "Status", options: data?.options.status ?? [] },
+  ];
 
   return (
     <>
-      <header className="flex flex-col items-start gap-1.5">
-        <h1 className="m-0 font-display text-[28px] font-extrabold tracking-tight">Activity</h1>
-        <p className="m-0 text-muted">Everything the app did for you, newest first.</p>
-      </header>
-
-      <div className="flex flex-wrap gap-2">
-        {RANGES.map(([value, label]) => (
-          <button
-            key={value}
-            type="button"
-            aria-pressed={range === value}
-            className={range === value ? "btn btn-primary" : "btn"}
-            onClick={() => setRange(value)}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-      <div className="flex flex-wrap gap-2">
-        {FILTERS.map(([value, label]) => (
-          <button
-            key={value}
-            type="button"
-            aria-pressed={kind === value}
-            className={kind === value ? "btn btn-primary" : "btn"}
-            onClick={() => setKind(value)}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      <PageHeader title="Activity" description="Everything the app did for you, newest first." />
 
       {error && <ErrorNotice message={error.message} />}
-      {isPending && !error && <p className="text-muted">Loading activity…</p>}
+      {isPending && !error && <p className="text-muted">Loading…</p>}
 
       {data && (
         <>
-          <p className="m-0 text-sm font-semibold text-slate">{RANGE_NAMES[range]}</p>
+          <FilterBar
+            searchLabel="Search job or employer"
+            search={query.q ?? ""}
+            onSearch={(q) => params.update({ q })}
+            filters={filterDefs}
+            values={{ kind: query.kind ?? "", status: query.status ?? "" }}
+            onFilter={(name, value) => params.update({ [name]: value })}
+            total={data.total}
+            updating={isPlaceholderData}
+            onClear={() => params.clear(["period"])}
+          >
+            <div className="flex flex-col gap-1">
+              <label className="label" htmlFor={periodId}>
+                Period
+              </label>
+              <select
+                id={periodId}
+                value={period}
+                onChange={(event) => params.update({ period: event.target.value })}
+                className="input"
+              >
+                {PERIODS.map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </FilterBar>
+
+          <p className="m-0 text-sm font-semibold text-slate">{RANGE_NAMES[period]}</p>
           <SummaryTiles summary={data.summary} />
           <ComingUp view={data} />
-          {data.items.length === 0 ? (
-            <p className="m-0 text-muted">Nothing has happened in this period yet.</p>
-          ) : (
-            <ul className="m-0 flex list-none flex-col gap-3 p-0">
-              {data.items.map((item, index) => (
-                <ActivityCard key={`${item.kind}-${item.at}-${index}`} item={item} range={range} />
-              ))}
-            </ul>
-          )}
+          <DataTable<ActivityItem>
+            label="Activity"
+            rows={data.items}
+            rowKey={rowKey}
+            rowName={(item) => item.job_title ?? item.company ?? statusLabel(item)}
+            columns={columns}
+            sort={{ key: "at", dir: query.dir ?? "desc" }}
+            onSort={(_key, dir) => params.update({ dir })}
+            detail={(item) => <ActivityDetail item={item} />}
+            updating={isPlaceholderData}
+            empty={
+              data.total === 0 ? (
+                <p className="m-0 text-muted">
+                  {filtered
+                    ? "No activity matches these filters"
+                    : "Nothing has happened in this period yet."}
+                </p>
+              ) : null
+            }
+          />
+          <Pager
+            page={params.page}
+            pageSize={data.page_size}
+            total={data.total}
+            shown={data.items.length}
+            onPage={params.goToPage}
+          />
         </>
       )}
     </>

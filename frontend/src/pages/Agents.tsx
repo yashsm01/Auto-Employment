@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 
 import {
   type AgentCard,
@@ -9,6 +9,7 @@ import {
   type Timetable,
 } from "../api/agents";
 import { type AutoModeView, getAutoMode } from "../api/settings";
+import { PageHeader } from "../components/PageHeader";
 import { ErrorNotice } from "../components/Notice";
 import { type ChipTone, StatusChip } from "../components/StatusChip";
 import { useAgents } from "../hooks/useAgents";
@@ -202,6 +203,9 @@ function RunDetails({ run }: { run: AgentRun }) {
 function AgentCardView({ card }: { card: AgentCard }) {
   const run = card.latest_run;
   const headingId = `agent-${card.name}`;
+  const [stepsOpen, setStepsOpen] = useState(false);
+  // Running and failed agents show their steps. Any other agent folds them until asked.
+  const folds = card.steps.length > 0 && run?.status !== "running" && run?.status !== "error";
   return (
     <section
       aria-labelledby={headingId}
@@ -217,7 +221,19 @@ function AgentCardView({ card }: { card: AgentCard }) {
       {card.name === "prep" && (
         <p className="m-0 text-sm text-muted">Starts from approved jobs when Deep search is on.</p>
       )}
-      <StepList card={card} run={run} />
+      {folds && (
+        <button
+          type="button"
+          className="btn self-start"
+          aria-expanded={stepsOpen}
+          onClick={() => setStepsOpen(!stepsOpen)}
+        >
+          {stepsOpen
+            ? "Hide steps"
+            : `${card.steps.length} ${card.steps.length === 1 ? "step" : "steps"} · Show steps`}
+        </button>
+      )}
+      {(!folds || stepsOpen) && <StepList card={card} run={run} />}
     </section>
   );
 }
@@ -233,12 +249,10 @@ export default function Agents() {
 
   return (
     <>
-      <header className="flex flex-col items-start gap-1.5">
-        <h1 className="m-0 font-display text-[28px] font-extrabold tracking-tight">Agents</h1>
-        <p className="m-0 text-muted">
-          What each agent did last, step by step. This page refreshes on its own.
-        </p>
-      </header>
+      <PageHeader
+        title="Agents"
+        description="What each agent did last, step by step. This page refreshes on its own."
+      />
 
       {agents.error && <ErrorNotice message={agents.error.message} />}
       {agents.isPending && !agents.error && <p className="text-muted">Loading agents…</p>}

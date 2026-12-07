@@ -1,6 +1,7 @@
 """Employer contact details: what the employer's own pages say, and who they name for hiring."""
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -312,9 +313,35 @@ def _store_site(
 
 
 def view(conn: psycopg.Connection, company_id: UUID) -> EmployerContacts:
-    company = _company(conn, company_id)
-    facts = companies_repo.list_facts(conn, company_id)
-    recruiters = contacts_repo.list_recruiters(conn, company_id)
+    return _build(
+        _company(conn, company_id),
+        companies_repo.list_facts(conn, company_id),
+        contacts_repo.list_recruiters(conn, company_id),
+    )
+
+
+def view_many(conn: psycopg.Connection, company_ids: Sequence[UUID]) -> dict[str, EmployerContacts]:
+    """The contacts of several employers, read in three queries whatever their number."""
+    ids = list(company_ids)
+    companies = {str(row["id"]): row for row in contacts_repo.get_companies(conn, ids)}
+    facts = _by_company(companies_repo.list_facts_many(conn, ids))
+    recruiters = _by_company(contacts_repo.list_recruiters_many(conn, ids))
+    return {
+        key: _build(company, facts.get(key, []), recruiters.get(key, []))
+        for key, company in companies.items()
+    }
+
+
+def _by_company(rows: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        grouped.setdefault(str(row["company_id"]), []).append(row)
+    return grouped
+
+
+def _build(
+    company: dict[str, Any], facts: list[dict[str, Any]], recruiters: list[dict[str, Any]]
+) -> EmployerContacts:
     recruiter_emails = {row["email"] for row in recruiters if row["email"]}
 
     phone, phone_source = _phone(facts, company["phone"])

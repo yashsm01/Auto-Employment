@@ -54,6 +54,7 @@ def _add(
     created_at=None,
     skipped=False,
     note=None,
+    external_id=None,
 ):
     """Store a job and its application for the example profile. Returns the application id."""
     profile_id = profiles_repo.first_profile_id(conn)
@@ -66,7 +67,7 @@ def _add(
         "insert into jobs (company_id, source, external_id, title, location, region, url, "
         "dedupe_hash) values (%s, %s, %s, %s, %s, %s, %s, %s) returning id",
         (
-            company_id, source, f"job-{uuid4()}", title, location, region,
+            company_id, source, external_id or f"job-{uuid4()}", title, location, region,
             "https://example.com/jobs/1", f"hash-{uuid4()}",
         ),
     ).fetchone()
@@ -98,6 +99,11 @@ def _items(client, **params):
 
 def _by_title(items):
     return {item["title"]: item for item in items}
+
+
+def _counts(body):
+    """The status counts of a list reply, keyed by status value."""
+    return {option["value"]: option["count"] for option in body["options"]["status"]}
 
 
 def test_each_job_is_in_one_group_with_its_reason(client, conn):
@@ -132,6 +138,16 @@ def test_each_job_is_in_one_group_with_its_reason(client, conn):
     assert items["Applied Role"]["can_shortlist"] is False
 
 
+def test_an_ats_job_is_grouped_as_company_site_with_its_board_named(client, conn):
+    _save_search(client, regions=["Auckland"])
+    _add(conn, title="Greenhouse Job", source="ats", external_id="greenhouse:made-up-9", score=0)
+
+    item = _by_title(_items(client))["Greenhouse Job"]
+
+    assert item["source_label"] == "Greenhouse"
+    assert item["source_group"] == "Company site"
+
+
 def test_counts_and_total_follow_the_filters_not_the_page(client, conn):
     _save_search(client, regions=["Auckland"])
     for number in range(30):
@@ -144,9 +160,9 @@ def test_counts_and_total_follow_the_filters_not_the_page(client, conn):
     assert len(first["items"]) == 25
     assert len(second["items"]) == 5
     assert first["total"] == second["total"] == 30
-    assert first["counts"] == second["counts"]
-    assert first["counts"]["turned_down"] == 30
-    assert first["counts"]["all"] == 30
+    assert _counts(first) == _counts(second)
+    assert _counts(first)["turned_down"] == 30
+    assert first["total"] == 30
     assert third["items"] == []
     assert third["total"] == 30
 
@@ -157,11 +173,12 @@ def test_counts_ignore_the_status_filter(client, conn):
     _add(conn, title="Shortlisted Role", status="shortlisted", score=90)
 
     body = client.get("/applications", params={"status": "turned_down"}).json()
+    everything = client.get("/applications").json()
 
     assert body["total"] == 1
-    assert body["counts"]["shortlisted"] == 1
-    assert body["counts"]["in_play"] == 1
-    assert body["counts"]["all"] == 2
+    assert _counts(body)["shortlisted"] == 1
+    assert _counts(body)["in_play"] == 1
+    assert everything["total"] == 2
 
 
 def test_filters(client, conn):
@@ -203,21 +220,97 @@ def test_sorting_by_score_puts_unscored_last(client, conn):
     assert [item["score"] for item in items] == [90, 60, None]
 
 
-def test_filter_options_ignore_the_filters(client, conn):
+def test_filter_options_list_every_choice(client, conn):
     _save_search(client, regions=["Auckland"])
     _add(conn, title="Trade Me Role", score=0)
     _add(conn, title="Alert Role", source="gmail_alert", location="Remote NZ", region="", score=0)
 
-    everything = client.get("/applications").json()
+    everything = client.get("/applications").json()["options"]
     searched = client.get("/applications", params={"q": "nothing matches this"}).json()
 
-    assert everything["sources"] == searched["sources"]
-    assert everything["towns"] == searched["towns"]
-    assert {"value": "trademe", "label": "Trade Me"} in everything["sources"]
-    assert {"value": "gmail_alert", "label": "Job alert email"} in everything["sources"]
-    assert everything["towns"] == sorted(everything["towns"])
-    assert "Remote" in everything["towns"]
-    assert "Auckland" in everything["towns"]
+    assert {"value": "trademe", "label": "Trade Me", "count": 1} in everything["source"]
+    assert {"value": "gmail_alert", "label": "Job alert email", "count": 1} in everything["source"]
+    towns = [option["value"] for option in everything["town"]]
+    assert towns == sorted(towns)
+    assert "Remote" in towns
+    assert "Auckland" in towns
+    assert [option["value"] for option in searched["options"]["source"]] == [
+        option["value"] for option in everything["source"]
+    ]
+    assert all(option["count"] == 0 for option in searched["options"]["source"])
+
+
+def test_source_and_place_counts_keep_the_other_filters(client, conn):
+    _save_search(client, regions=["Auckland"])
+    _add(conn, title="Auckland Trade Me", source="trademe", location="Auckland", region="Auckland")
+    _add(conn, title="Auckland Alert", source="gmail_alert", location="Auckland", region="Auckland")
+    _add(
+        conn, title="Wellington Trade Me", source="trademe", location="Wellington",
+        region="Wellington",
+    )
+
+    body = client.get("/applications", params={"town": "Auckland"}).json()
+    options = body["options"]
+
+    assert {option["value"]: option["count"] for option in options["source"]} == {
+        "trademe": 1,
+        "gmail_alert": 1,
+    }
+    assert {option["value"]: option["count"] for option in options["town"]} == {
+        "Auckland": 2,
+        "Wellington": 1,
+    }
+    assert {item["title"] for item in body["items"]} == {"Auckland Trade Me", "Auckland Alert"}
+
+
+def test_found_counts(client, conn):
+    _save_search(client, regions=["Auckland"])
+    _add(conn, title="Recent Role", score=10)
+    _add(conn, title="Ten Day Role", score=10, created_at=datetime.now(UTC) - timedelta(days=10))
+    _add(conn, title="Forty Day Role", score=10, created_at=datetime.now(UTC) - timedelta(days=40))
+
+    body = client.get("/applications").json()
+    chosen = client.get("/applications", params={"found_within_days": 7}).json()
+
+    assert [option["value"] for option in body["options"]["found"]] == ["7", "30"]
+    assert {option["value"]: option["count"] for option in body["options"]["found"]} == {
+        "7": 1,
+        "30": 2,
+    }
+    assert {item["title"] for item in chosen["items"]} == {"Recent Role"}
+    assert {option["value"]: option["count"] for option in chosen["options"]["found"]} == {
+        "7": 1,
+        "30": 2,
+    }
+
+
+def test_newest_can_be_reversed(client, conn):
+    _save_search(client, regions=["Auckland"])
+    _add(conn, title="Old Role", score=10, created_at=datetime.now(UTC) - timedelta(days=5))
+    _add(conn, title="New Role", score=10, created_at=datetime.now(UTC) - timedelta(days=1))
+
+    newest_first = [item["title"] for item in _items(client, sort="newest")]
+    oldest_first = [item["title"] for item in _items(client, sort="newest", dir="asc")]
+
+    assert newest_first == ["New Role", "Old Role"]
+    assert oldest_first == ["Old Role", "New Role"]
+
+
+def test_score_sort_keeps_unscored_jobs_last_both_ways(client, conn):
+    _save_search(client, regions=["Auckland"])
+    _add(conn, title="Sixty", status="found", score=60)
+    _add(conn, title="Unscored", status="found", score=None)
+    _add(conn, title="Ninety", status="found", score=90)
+
+    descending = [item["score"] for item in _items(client, sort="score", dir="desc")]
+    ascending = [item["score"] for item in _items(client, sort="score", dir="asc")]
+
+    assert descending == [90, 60, None]
+    assert ascending == [60, 90, None]
+
+
+def test_bad_dir_is_refused(client):
+    assert client.get("/applications", params={"sort": "score", "dir": "up"}).status_code == 422
 
 
 def test_shortlist_anyway(client, conn):

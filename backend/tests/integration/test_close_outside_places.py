@@ -238,6 +238,22 @@ def test_apply_closes_each_profiles_outside_job_with_its_own_note(
     assert _notes(conn, other_in) == []
 
 
+def test_the_message_counts_one_job_as_singular(conn, database_url, monkeypatch, capsys):
+    _set_all_of_nz(conn)
+    ponda = _add(
+        conn, title="Support Analyst", location="Ponda, Goa", source="gmail_alert",
+        company="Example Outsourcing Pvt Ltd",
+    )
+
+    lines = _run(monkeypatch, capsys, database_url, [])
+    assert lines[-1] == "1 open job would be closed"
+    assert _status(conn, ponda) == "found"
+
+    lines = _run(monkeypatch, capsys, database_url, ["--apply"])
+    assert lines[-1] == "Closed 1 open job"
+    assert _status(conn, ponda) == "closed"
+
+
 def test_a_profile_with_no_open_jobs_adds_no_lines(conn, database_url, monkeypatch, capsys):
     mine = profiles_repo.first_profile_id(conn)
     conn.execute("update profiles set regions = '{Auckland}' where id = %s", (mine,))
@@ -253,5 +269,5 @@ def test_a_profile_with_no_open_jobs_adds_no_lines(conn, database_url, monkeypat
     assert lines == [
         "Outside New Zealand | Support Analyst | Example Outsourcing Pvt Ltd | Ponda, Goa "
         "| gmail_alert",
-        "1 open jobs would be closed",
+        "1 open job would be closed",
     ]

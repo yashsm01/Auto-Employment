@@ -5,6 +5,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 from app.schemas.contacts import EmployerContacts
+from app.schemas.list_page import ListOption, SortDir
 
 
 class BoardCard(BaseModel):
@@ -54,6 +55,7 @@ class ShortlistItem(BaseModel):
     city: str
     salary: str
     source: str
+    source_group: str
     matched_skills: list[str]
     missing_skills: list[str]
     reason: str
@@ -64,8 +66,24 @@ class ShortlistItem(BaseModel):
     requirements_split: bool
 
 
+class ShortlistQuery(BaseModel):
+    q: str | None = Field(default=None, max_length=100)
+    place: str | None = None
+    source: str | None = None
+    min_score: int | None = Field(default=None, ge=0, le=100)
+    max_score: int | None = Field(default=None, ge=0, le=100)
+    sort: Literal["score", "found"] = "score"
+    dir: SortDir | None = None  # None: desc
+    page: int = Field(default=1, ge=1)
+    page_size: int = Field(default=25, ge=1, le=100)
+
+
 class Shortlist(BaseModel):
     items: list[ShortlistItem]
+    total: int
+    page: int
+    page_size: int
+    options: dict[str, list[ListOption]]
 
 
 class EmployerFact(BaseModel):

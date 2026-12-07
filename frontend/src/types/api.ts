@@ -1002,6 +1002,16 @@ export interface components {
         ActivityView: {
             /** Items */
             items: components["schemas"]["ActivityItem"][];
+            /** Total */
+            total: number;
+            /** Page */
+            page: number;
+            /** Page Size */
+            page_size: number;
+            /** Options */
+            options: {
+                [key: string]: components["schemas"]["ListOption"][];
+            };
             summary: components["schemas"]["ActivitySummary"];
             coming_up: components["schemas"]["ComingUp"];
         };
@@ -1609,13 +1619,6 @@ export interface components {
              */
             status: "matched" | "gap" | "check";
         };
-        /** FilterOption */
-        FilterOption: {
-            /** Value */
-            value: string;
-            /** Label */
-            label: string;
-        };
         /**
          * FollowUpSettings
          * @description auto: follow-ups go out on their own. ask: each one waits as a draft for Send or Skip.
@@ -1643,11 +1646,10 @@ export interface components {
             page: number;
             /** Page Size */
             page_size: number;
-            counts: components["schemas"]["StatusCounts"];
-            /** Sources */
-            sources: components["schemas"]["FilterOption"][];
-            /** Towns */
-            towns: string[];
+            /** Options */
+            options: {
+                [key: string]: components["schemas"]["ListOption"][];
+            };
         };
         /** JobRow */
         JobRow: {
@@ -1666,6 +1668,8 @@ export interface components {
             score: number | null;
             /** Source */
             source: string;
+            /** Source Group */
+            source_group: string;
             /** Source Label */
             source_label: string;
             /** Url */
@@ -1686,6 +1690,15 @@ export interface components {
             reason: string;
             /** Can Shortlist */
             can_shortlist: boolean;
+        };
+        /** ListOption */
+        ListOption: {
+            /** Value */
+            value: string;
+            /** Label */
+            label: string;
+            /** Count */
+            count: number;
         };
         /**
          * MasterCV
@@ -1754,6 +1767,8 @@ export interface components {
         };
         /** NearbyResults */
         NearbyResults: {
+            /** Query */
+            query: string;
             /** Results */
             results: components["schemas"]["NearbyEmployer"][];
             /** Searches Left */
@@ -2181,6 +2196,8 @@ export interface components {
             rating_count?: number | null;
             /** Hours */
             hours?: string[];
+            /** Found By */
+            found_by?: string | null;
         };
         /** SavedEmployer */
         SavedEmployer: {
@@ -2193,6 +2210,8 @@ export interface components {
             name: string;
             /** Address */
             address: string | null;
+            /** Place */
+            place: string;
             /** Phone */
             phone: string | null;
             /** Website */
@@ -2201,6 +2220,17 @@ export interface components {
             map_url: string;
             /** Last Checked */
             last_checked: string | null;
+            /** Found By */
+            found_by: string | null;
+            /** Added By */
+            added_by: ("you" | "daily search") | null;
+            /** Saved At */
+            saved_at: string | null;
+            /**
+             * Contact State
+             * @enum {string}
+             */
+            contact_state: "email" | "phone_only" | "none_found" | "not_looked_up";
             contacts?: components["schemas"]["EmployerContacts"] | null;
             /** Outreach Status */
             outreach_status?: ("emailed" | "replied" | "blocked") | null;
@@ -2211,6 +2241,18 @@ export interface components {
         SavedEmployers: {
             /** Items */
             items: components["schemas"]["SavedEmployer"][];
+            /** Total */
+            total: number;
+            /** Page */
+            page: number;
+            /** Page Size */
+            page_size: number;
+            /** Options */
+            options: {
+                [key: string]: components["schemas"]["ListOption"][];
+            };
+            /** Searches Left */
+            searches_left: number;
         };
         /**
          * SearchPlan
@@ -2277,6 +2319,16 @@ export interface components {
         Shortlist: {
             /** Items */
             items: components["schemas"]["ShortlistItem"][];
+            /** Total */
+            total: number;
+            /** Page */
+            page: number;
+            /** Page Size */
+            page_size: number;
+            /** Options */
+            options: {
+                [key: string]: components["schemas"]["ListOption"][];
+            };
         };
         /** ShortlistAnyway */
         ShortlistAnyway: {
@@ -2310,6 +2362,8 @@ export interface components {
             salary: string;
             /** Source */
             source: string;
+            /** Source Group */
+            source_group: string;
             /** Matched Skills */
             matched_skills: string[];
             /** Missing Skills */
@@ -2392,21 +2446,6 @@ export interface components {
             source_ids?: string[];
             /** Quote */
             quote?: string | null;
-        };
-        /** StatusCounts */
-        StatusCounts: {
-            /** All */
-            all: number;
-            /** In Play */
-            in_play: number;
-            /** Shortlisted */
-            shortlisted: number;
-            /** Turned Down */
-            turned_down: number;
-            /** Skipped */
-            skipped: number;
-            /** Closed After Applying */
-            closed_after_applying: number;
         };
         /** StatusResponse */
         StatusResponse: {
@@ -2734,7 +2773,17 @@ export interface operations {
     };
     get_shortlist_shortlist_get: {
         parameters: {
-            query?: never;
+            query?: {
+                q?: string | null;
+                place?: string | null;
+                source?: string | null;
+                min_score?: number | null;
+                max_score?: number | null;
+                sort?: "score" | "found";
+                dir?: ("asc" | "desc") | null;
+                page?: number;
+                page_size?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -2750,6 +2799,15 @@ export interface operations {
                     "application/json": components["schemas"]["Shortlist"];
                 };
             };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
         };
     };
     list_jobs_applications_get: {
@@ -2763,6 +2821,7 @@ export interface operations {
                 found_within_days?: ("7" | "30") | null;
                 q?: string | null;
                 sort?: "newest" | "score";
+                dir?: ("asc" | "desc") | null;
                 page?: number;
                 page_size?: number;
             };
@@ -3114,7 +3173,18 @@ export interface operations {
     };
     list_employers_employers_get: {
         parameters: {
-            query?: never;
+            query?: {
+                q?: string | null;
+                place?: string | null;
+                found_by?: string | null;
+                website?: ("yes" | "no") | null;
+                contact?: ("email" | "phone_only" | "none_found" | "not_looked_up") | null;
+                emailed?: ("no" | "emailed" | "replied" | "do_not_contact") | null;
+                sort?: "name" | "place" | "checked" | "saved";
+                dir?: ("asc" | "desc") | null;
+                page?: number;
+                page_size?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -3128,6 +3198,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SavedEmployers"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -4360,6 +4439,11 @@ export interface operations {
             query?: {
                 range?: "today" | "week" | "all";
                 kind?: "all" | "emails" | "follow_ups" | "whatsapp" | "replies" | "searches";
+                q?: string | null;
+                status?: string | null;
+                dir?: "asc" | "desc";
+                page?: number;
+                page_size?: number;
             };
             header?: never;
             path?: never;

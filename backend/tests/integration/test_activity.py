@@ -421,7 +421,9 @@ def test_last_7_days_range(conn, client):
     assert {six_days, eight_days} <= all_ids
 
 
-def test_feed_keeps_the_newest_200_and_summary_counts_all(conn, client):
+def test_feed_keeps_the_newest_rows_and_summary_counts_all(conn, client, monkeypatch):
+    # A small row limit keeps the test quick; the real limit is activity_repo.ROW_LIMIT.
+    monkeypatch.setattr(activity_repo, "ROW_LIMIT", 200)
     profile = _profile(conn)
     total = 205
     for minutes in range(total):
@@ -429,13 +431,14 @@ def test_feed_keeps_the_newest_200_and_summary_counts_all(conn, client):
         _outbox(conn, app, sent_at=NOW - timedelta(minutes=minutes))
     conn.commit()
 
-    response = client.get("/activity", params={"range": "all"}).json()
+    response = client.get("/activity", params={"range": "all", "page_size": 100}).json()
     items = response["items"]
 
-    assert len(items) == 200
+    assert response["total"] == 200
+    assert len(items) == 100
     assert response["summary"]["emails_sent"] == total
     assert items[0]["at"] > items[-1]["at"]
-    assert datetime.fromisoformat(items[-1]["at"]) == NOW - timedelta(minutes=199)
+    assert datetime.fromisoformat(items[-1]["at"]) == NOW - timedelta(minutes=99)
 
 
 def test_week_is_the_last_seven_days_of_24_hours(conn, client):
@@ -454,7 +457,8 @@ def test_week_is_the_last_seven_days_of_24_hours(conn, client):
     assert outside not in week_ids
 
 
-def test_the_repository_caps_each_list_at_200_rows(conn, client):
+def test_the_repository_caps_each_list_at_the_row_limit(conn, client, monkeypatch):
+    monkeypatch.setattr(activity_repo, "ROW_LIMIT", 200)
     profile = _profile(conn)
     for minutes in range(205):
         app = _application(conn, profile, _job(conn, _company(conn, f"Cap {minutes} Ltd")))
@@ -515,3 +519,137 @@ def test_a_failed_employer_whatsapp_is_not_counted_as_an_email_bounce(conn, clie
     summary = client.get("/activity", params={"range": "today"}).json()["summary"]
 
     assert summary["bounces"] == 0
+
+
+def _counts(options: list[dict]) -> dict[str, int]:
+    return {option["value"]: option["count"] for option in options}
+
+
+def test_activity_is_paged_with_a_total(conn, client):
+    profile = _profile(conn)
+    for hours in range(3):
+        app = _application(conn, profile, _job(conn, _company(conn, f"Paged {hours} Ltd")))
+        _outbox(conn, app, sent_at=NOW - timedelta(hours=hours + 1))
+    conn.commit()
+
+    first = client.get("/activity", params={"range": "all", "page_size": 2}).json()
+    second = client.get("/activity", params={"range": "all", "page_size": 2, "page": 2}).json()
+    default = client.get("/activity", params={"range": "all"}).json()
+
+    assert (first["total"], first["page"], first["page_size"]) == (3, 1, 2)
+    assert len(first["items"]) == 2
+    assert (second["page"], len(second["items"])) == (2, 1)
+    assert default["page_size"] == 25
+
+
+def test_kind_counts_keep_the_other_filters(conn, client):
+    profile = _profile(conn)
+    failed_app = _application(conn, profile, _job(conn, _company(conn, "Count Failed Ltd")))
+    _outbox(conn, failed_app, status="failed", sent_at=NOW - timedelta(hours=2),
+            error="Mailbox full.")
+    sent_app = _application(conn, profile, _job(conn, _company(conn, "Count Sent Ltd")))
+    _outbox(conn, sent_app, sent_at=NOW - timedelta(hours=1))
+    _notification(conn, profile, kind="auto_sent", text="Enquiry failed.", status="failed",
+                  dedupe_key=f"auto-sent:{failed_app}", at=NOW - timedelta(hours=3),
+                  error="Twilio said no")
+    conn.commit()
+
+    body = client.get("/activity", params={"range": "all", "status": "failed"}).json()
+
+    assert {item["status"] for item in body["items"]} == {"failed"}
+    assert body["total"] == 2
+    assert _counts(body["options"]["kind"]) == {"emails": 1, "whatsapp": 1}
+    assert [option["label"] for option in body["options"]["kind"]] == ["Emails", "WhatsApp"]
+
+
+def test_a_bounced_email_counts_under_emails_and_replies(conn, client):
+    profile = _profile(conn)
+    app = _application(conn, profile, _job(conn, _company(conn, "Bounced Facet Ltd")))
+    bounced_outbox = _outbox(conn, app, sent_at=NOW - timedelta(hours=1))
+    outbox_repo.mark_bounced(
+        conn, bounced_outbox, app,
+        "Bounced: hiring@example-freight.invalid does not accept email.",
+    )
+    conn.commit()
+
+    body = client.get("/activity", params={"range": "all"}).json()
+    replies = _items(client, range="all", kind="replies")
+
+    assert _for_application(body["items"], app)["status"] == "bounced"
+    assert _counts(body["options"]["kind"]) == {"emails": 1, "replies": 1}
+    assert app in {item["application_id"] for item in replies}
+
+
+def test_search_matches_job_company_and_recipient(conn, client):
+    profile = _profile(conn)
+    by_title = _application(conn, profile, _job(conn, _company(conn, "Title Match Ltd"),
+                                                title="Platform Engineer"))
+    _outbox(conn, by_title, sent_at=NOW - timedelta(hours=1), to="team@title.example.invalid")
+    by_company = _application(conn, profile, _job(conn, _company(conn, "Harbour Freight Ltd")))
+    _outbox(conn, by_company, sent_at=NOW - timedelta(hours=2),
+            to="team@company.example.invalid")
+    by_recipient = _application(conn, profile, _job(conn, _company(conn, "Recipient Match Ltd")))
+    _outbox(conn, by_recipient, sent_at=NOW - timedelta(hours=3),
+            to="people@recipient.example.invalid")
+    conn.commit()
+
+    def found(q: str) -> set[str]:
+        return {item["application_id"] for item in _items(client, range="all", q=q)}
+
+    assert by_title in found("platform ENGINEER")
+    assert found("harbour freight") == {by_company}
+    assert found("people@RECIPIENT") == {by_recipient}
+    assert found("nothing like this") == set()
+
+
+def test_oldest_first(conn, client):
+    profile = _profile(conn)
+    older = _application(conn, profile, _job(conn, _company(conn, "Older Ltd")))
+    _outbox(conn, older, sent_at=NOW - timedelta(days=2))
+    newer = _application(conn, profile, _job(conn, _company(conn, "Newer Ltd")))
+    _outbox(conn, newer, sent_at=NOW - timedelta(hours=1))
+    conn.commit()
+
+    newest_first = _items(client, range="all", dir="desc")
+    oldest_first = _items(client, range="all", dir="asc")
+
+    assert [item["application_id"] for item in newest_first] == [newer, older]
+    assert [item["application_id"] for item in oldest_first] == [older, newer]
+
+
+def test_summary_ignores_kind_status_and_page(conn, client):
+    profile = _profile(conn)
+    sent_app = _application(conn, profile, _job(conn, _company(conn, "Summary Sent Ltd")))
+    _outbox(conn, sent_app, sent_at=NOW - timedelta(hours=1))
+    failed_app = _application(conn, profile, _job(conn, _company(conn, "Summary Failed Ltd")))
+    _outbox(conn, failed_app, status="failed", sent_at=NOW - timedelta(hours=2),
+            error="Mailbox full.")
+    conn.commit()
+
+    everything = client.get("/activity", params={"range": "all"}).json()["summary"]
+    filtered = client.get("/activity", params={
+        "range": "all", "kind": "emails", "status": "failed", "q": "nothing",
+        "page": 2, "page_size": 1,
+    }).json()["summary"]
+
+    assert everything["emails_sent"] == 1
+    assert filtered == everything
+
+
+def test_unknown_status_sort_and_paging_are_rejected(client):
+    assert client.get("/activity", params={"status": "Bad-Value"}).status_code == 422
+    assert client.get("/activity", params={"dir": "sideways"}).status_code == 422
+    assert client.get("/activity", params={"page": 0}).status_code == 422
+    assert client.get("/activity", params={"page_size": 101}).status_code == 422
+    assert client.get("/activity", params={"q": "x" * 101}).status_code == 422
+
+
+def test_a_running_search_is_a_status_choice(conn, client):
+    _lead_run(conn, at=NOW - timedelta(hours=1), output={}, status="running")
+    conn.commit()
+
+    body = client.get("/activity", params={"range": "all"}).json()
+    chosen = client.get("/activity", params={"range": "all", "status": "running"}).json()
+
+    assert {"value": "running", "label": "Running", "count": 1} in body["options"]["status"]
+    assert [item["status"] for item in chosen["items"]] == ["running"]

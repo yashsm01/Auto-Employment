@@ -1,9 +1,9 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Annotated
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, BackgroundTasks, Depends
+from fastapi import APIRouter, BackgroundTasks, Depends, Query
 
 from app.core.deps import (
     ConnDep,
@@ -14,6 +14,7 @@ from app.core.deps import (
 )
 from app.schemas.contacts import EmployerContacts
 from app.schemas.employer import (
+    EmployerQuery,
     NearbyResults,
     NearbySearch,
     SavedEmployer,
@@ -30,6 +31,10 @@ PlacesDep = Annotated[PlaceSearch, Depends(get_places)]
 ContactToolsDep = Annotated[ContactTools, Depends(get_contact_tools)]
 
 
+def _today() -> date:
+    return datetime.now(ZoneInfo("Pacific/Auckland")).date()
+
+
 @router.post("/search")
 def search_employers(
     body: NearbySearch,
@@ -38,14 +43,13 @@ def search_employers(
     settings: SettingsDep,
     places: PlacesDep,
 ) -> NearbyResults:
-    today = datetime.now(ZoneInfo("Pacific/Auckland")).date()
     results = employer_service.search_nearby(
         conn,
         profile_id,
         places,
         body.business,
         body.town,
-        today,
+        _today(),
         settings.max_nearby_searches_per_day,
     )
     conn.commit()
@@ -53,8 +57,16 @@ def search_employers(
 
 
 @router.get("")
-def list_employers(conn: ConnDep, profile_id: ProfileIdDep) -> SavedEmployers:
-    result = employer_service.list_saved(conn, profile_id)
+def list_employers(
+    query: Annotated[EmployerQuery, Query()],
+    conn: ConnDep,
+    profile_id: ProfileIdDep,
+    settings: SettingsDep,
+) -> SavedEmployers:
+    searches_left = employer_service.maps_searches_left(
+        conn, profile_id, _today(), settings.max_nearby_searches_per_day
+    )
+    result = employer_service.list_saved(conn, profile_id, query, searches_left)
     conn.commit()
     return result
 

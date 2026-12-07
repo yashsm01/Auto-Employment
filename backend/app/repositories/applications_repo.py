@@ -10,7 +10,7 @@ from app.schemas.jobs_list import JobFilters
 
 _CARD_COLUMNS = """
     a.id, a.status, a.score, a.matched_skills, a.missing_skills, a.score_reason,
-    a.required_skills, a.preferred_skills, a.requirements_split,
+    a.required_skills, a.preferred_skills, a.requirements_split, a.created_at,
     j.title, j.location, j.region, j.salary_min, j.salary_max, j.source, j.external_id,
     j.url,
     coalesce(c.name, 'Unknown employer') as company
@@ -381,10 +381,12 @@ _JOBS_FILTERED = """
           and (%(pattern)s::text is null or title ilike %(pattern)s or company ilike %(pattern)s)
     )
 """
-_JOBS_SORTS = {
-    "newest": "f.created_at desc, f.id",
-    "score": "f.score desc nulls last, f.created_at desc, f.id",
-}
+# The Jobs page status filter. Shared by the rows and by the facet counts, which both apply it.
+_JOBS_STATUS_MATCH = """
+    (%(status)s = 'all'
+     or (%(status)s = 'in_play' and f.status <> 'closed')
+     or f.group_key = %(status)s)
+"""
 
 
 def _ilike_pattern(q: str | None) -> str | None:
@@ -394,11 +396,15 @@ def _ilike_pattern(q: str | None) -> str | None:
     return f"%{escaped}%"
 
 
-def job_list(
-    conn: psycopg.Connection, profile_id: UUID, filters: JobFilters, page: int, page_size: int
-) -> tuple[list[dict[str, Any]], int, dict[str, int]]:
-    """A page of jobs, the total for the chosen status, and the count for every status."""
-    params = {
+def _jobs_order(sort: str, direction: str | None) -> str:
+    way = "asc" if direction == "asc" else "desc"
+    if sort == "score":
+        return f"f.score {way} nulls last, f.created_at desc, f.id"
+    return f"f.created_at {way}, f.id"
+
+
+def _jobs_params(profile_id: UUID, filters: JobFilters) -> dict[str, Any]:
+    return {
         "profile_id": profile_id,
         "min_score": filters.min_score,
         "max_score": filters.max_score,
@@ -407,6 +413,15 @@ def job_list(
         "days": filters.found_within_days,
         "pattern": _ilike_pattern(filters.q),
         "status": filters.status,
+    }
+
+
+def job_list(
+    conn: psycopg.Connection, profile_id: UUID, filters: JobFilters, page: int, page_size: int
+) -> tuple[list[dict[str, Any]], int, dict[str, int]]:
+    """A page of jobs, the total for the chosen status, and the count for every status."""
+    params = {
+        **_jobs_params(profile_id, filters),
         "limit": page_size,
         "offset": (page - 1) * page_size,
     }
@@ -439,10 +454,8 @@ def job_list(
             order by e.created_at desc
             limit 1
         ) note on true
-        where %(status)s = 'all'
-           or (%(status)s = 'in_play' and f.status <> 'closed')
-           or f.group_key = %(status)s
-        order by {_JOBS_SORTS[filters.sort]}
+        where {_JOBS_STATUS_MATCH}
+        order by {_jobs_order(filters.sort, filters.dir)}
         limit %(limit)s offset %(offset)s
         """,
         params,
@@ -450,17 +463,58 @@ def job_list(
     return rows, counts[filters.status], counts
 
 
-def job_filter_options(conn: psycopg.Connection, profile_id: UUID) -> tuple[list[str], list[str]]:
-    """The source keys and towns of every job the profile has, ignoring any filter."""
+def job_filter_options(
+    conn: psycopg.Connection, profile_id: UUID, filters: JobFilters
+) -> dict[str, list[dict[str, Any]]]:
+    """The choices of the source, place and found filters, each with the count it would show.
+
+    A facet is counted with every filter except its own, the status filter included.
+    """
+    params = _jobs_params(profile_id, filters)
+    return {
+        "source": _facet_counts(conn, params, "source"),
+        "town": _facet_counts(conn, params, "town"),
+        "found": _found_counts(conn, params),
+    }
+
+
+def _facet_counts(
+    conn: psycopg.Connection, params: dict[str, Any], column: str
+) -> list[dict[str, Any]]:
+    # `column` is one of two fixed names from this module, never user input.
+    counting = {**params, column: None, "chosen": params[column]}
+    return conn.execute(
+        f"""
+        with {_JOBS_LISTED}, {_JOBS_FILTERED},
+        choices as (
+            select distinct {column} as value from listed where {column} is not null
+            union
+            select %(chosen)s::text where %(chosen)s::text is not null
+        )
+        select c.value, count(f.id) as count
+        from choices c
+        left join filtered f on f.{column} = c.value and {_JOBS_STATUS_MATCH}
+        group by c.value
+        order by c.value
+        """,
+        counting,
+    ).fetchall()
+
+
+def _found_counts(conn: psycopg.Connection, params: dict[str, Any]) -> list[dict[str, Any]]:
     row = conn.execute(
         f"""
-        with {_JOBS_LISTED}
-        select array(select distinct source from listed order by source) as sources,
-               array(select distinct town from listed order by town) as towns
+        with {_JOBS_LISTED}, {_JOBS_FILTERED}
+        select count(f.id) filter (
+                   where f.created_at >= now() - make_interval(days => 7)) as seven,
+               count(f.id) filter (
+                   where f.created_at >= now() - make_interval(days => 30)) as thirty
+        from filtered f
+        where {_JOBS_STATUS_MATCH}
         """,
-        {"profile_id": profile_id},
+        {**params, "days": None},
     ).fetchone()
-    return list(row["sources"]), list(row["towns"])
+    return [{"value": "7", "count": row["seven"]}, {"value": "30", "count": row["thirty"]}]
 
 
 def shortlist_check(

@@ -7,6 +7,7 @@ from fastapi import APIRouter, BackgroundTasks, Query
 from app.core.deps import ConnDep, ProfileIdDep, SettingsDep
 from app.schemas.application import ApplicationDetail, DecisionRequest, DecisionResponse
 from app.schemas.jobs_list import JobFilters, JobList, ShortlistAnyway, StatusFilter
+from app.schemas.list_page import SortDir
 from app.services import application_service, prep_service
 from app.workers.contacts_job import refresh_contacts
 from app.workers.prep_job import process_prep_queue
@@ -27,6 +28,7 @@ def list_jobs(
     found_within_days: Literal["7", "30"] | None = None,
     q: Annotated[str | None, Query(max_length=100)] = None,
     sort: Literal["newest", "score"] = "newest",
+    dir: SortDir | None = None,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 25,
 ) -> JobList:
@@ -39,6 +41,7 @@ def list_jobs(
         found_within_days=int(found_within_days) if found_within_days else None,
         q=q,
         sort=sort,
+        dir=dir,
     )
     return application_service.job_list(conn, profile_id, filters, page, page_size)
 

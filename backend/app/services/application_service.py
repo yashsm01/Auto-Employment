@@ -1,5 +1,6 @@
 """The application lifecycle and the data behind the Pipeline and Shortlist screens."""
 
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import quote
 from uuid import UUID
@@ -27,21 +28,24 @@ from app.schemas.application import (
     EmployerFact,
     Pipeline,
     PipelineStats,
+    Shortlist,
     ShortlistItem,
+    ShortlistQuery,
     TimelineEvent,
 )
 from app.schemas.contacts import EmployerContacts
 from app.schemas.feedback import Decision
 from app.schemas.job import ScoreResult, StoredJob
 from app.schemas.jobs_list import (
-    FilterOption,
     JobFilters,
     JobList,
     JobRow,
     ShortlistAnyway,
-    StatusCounts,
 )
+from app.schemas.list_page import ListOption
+from app.schemas.tailoring import BaseSections
 from app.services import contact_service, coverage_service, lead_service
+from app.services.list_paging import Facet, filter_and_count, page_of
 
 _COLUMNS = (
     ("shortlisted", "Shortlisted", ("shortlisted",)),
@@ -165,12 +169,22 @@ def shortlist_anyway(
     return ShortlistAnyway(id=application_id, status="shortlisted")
 
 
+JOB_STATUS_OPTIONS = [
+    ("in_play", "In play"),
+    ("shortlisted", "Shortlisted"),
+    ("turned_down", "Turned down"),
+    ("skipped", "Skipped by you"),
+    ("closed_after_applying", "Closed after applying"),
+]
+FOUND_LABELS = {"7": "Last 7 days", "30": "Last 30 days"}
+
+
 def job_list(
     conn: psycopg.Connection, profile_id: UUID, filters: JobFilters, page: int, page_size: int
 ) -> JobList:
     """One page of the Jobs page: the counts, the filter choices and a reason for each job."""
     rows, total, counts = applications_repo.job_list(conn, profile_id, filters, page, page_size)
-    sources, towns = applications_repo.job_filter_options(conn, profile_id)
+    facets = applications_repo.job_filter_options(conn, profile_id, filters)
     regions = profiles_repo.saved_regions(conn, profile_id)
     threshold = profiles_repo.saved_threshold(conn, profile_id) or 0
     return JobList(
@@ -178,9 +192,27 @@ def job_list(
         total=total,
         page=page,
         page_size=page_size,
-        counts=StatusCounts(**counts),
-        sources=[FilterOption(value=key, label=SOURCE_LABELS.get(key, key)) for key in sources],
-        towns=towns,
+        options={
+            "status": [
+                ListOption(value=value, label=label, count=counts[value])
+                for value, label in JOB_STATUS_OPTIONS
+            ],
+            "source": [
+                ListOption(
+                    value=row["value"], label=SOURCE_LABELS.get(row["value"], row["value"]),
+                    count=row["count"],
+                )
+                for row in facets["source"]
+            ],
+            "town": [
+                ListOption(value=row["value"], label=row["value"], count=row["count"])
+                for row in facets["town"]
+            ],
+            "found": [
+                ListOption(value=row["value"], label=FOUND_LABELS[row["value"]], count=row["count"])
+                for row in facets["found"]
+            ],
+        },
     )
 
 
@@ -201,6 +233,7 @@ def _job_row(row: dict[str, Any], regions: list[str], threshold: int) -> JobRow:
         score=row["score"],
         source=row["source"],
         source_label=source_label(row["source"], row["external_id"]),
+        source_group=SOURCE_LABELS.get(row["source"], row["source"]),
         url=safe_url(row["url"]),
         found_at=row["created_at"],
         group=row["group_key"],
@@ -316,30 +349,91 @@ def shortlist_items(
         return []
     sections = coverage_service.key_sections(conn, profile_id, sections_chain)
     decisions = skills_repo.decisions(conn, profile_id)
-    items = []
-    for row in rows:
-        required, preferred, split = coverage_service.requirements(row)
-        result = coverage_service.coverage(sections, required, preferred, split, decisions)
-        items.append(
-            ShortlistItem(
-                id=row["id"],
-                score=row["score"],
-                title=row["title"],
-                company=row["company"],
-                city=_city(row["location"], row["region"]),
-                salary=format_salary(row["salary_min"], row["salary_max"]),
-                source=source_label(row["source"], row["external_id"]),
-                matched_skills=row["matched_skills"],
-                missing_skills=row["missing_skills"],
-                reason=row["score_reason"] or "",
-                url=safe_url(row["url"]),
-                is_example=row["source"] == "example",
-                required_covered=coverage_service.covered(result.required),
-                required_total=len(result.required),
-                requirements_split=split,
-            )
-        )
-    return items
+    return [_shortlist_item(row, sections, decisions) for row in rows]
+
+
+def shortlist_page(
+    conn: psycopg.Connection,
+    profile_id: UUID,
+    sections_chain: ResumeSectionsChain | None,
+    query: ShortlistQuery,
+) -> Shortlist:
+    """One page of the Shortlist. Skill coverage is worked out for the rows on the page only."""
+    rows = applications_repo.list_by_status(conn, profile_id, ["shortlisted"])
+    facets = [
+        Facet(
+            name="place",
+            chosen=query.place,
+            values=lambda row: [_city(row["location"], row["region"])],
+            label=lambda value: value,
+        ),
+        Facet(
+            name="source",
+            chosen=query.source,
+            values=lambda row: [row["source"]],
+            label=lambda value: SOURCE_LABELS.get(value, value),
+        ),
+    ]
+    kept, options = filter_and_count(rows, facets, _shortlist_matches(query))
+    ordered = _shortlist_ordered(kept, query)
+    page_rows = page_of(ordered, query.page, query.page_size)
+    items: list[ShortlistItem] = []
+    if page_rows:
+        sections = coverage_service.key_sections(conn, profile_id, sections_chain)
+        decisions = skills_repo.decisions(conn, profile_id)
+        items = [_shortlist_item(row, sections, decisions) for row in page_rows]
+    return Shortlist(
+        items=items,
+        total=len(ordered),
+        page=query.page,
+        page_size=query.page_size,
+        options=options,
+    )
+
+
+def _shortlist_matches(query: ShortlistQuery) -> Callable[[dict[str, Any]], bool]:
+    needle = (query.q or "").strip().casefold()
+
+    def matches(row: dict[str, Any]) -> bool:
+        if needle not in row["title"].casefold() and needle not in row["company"].casefold():
+            return False
+        if query.min_score is not None and row["score"] < query.min_score:
+            return False
+        return query.max_score is None or row["score"] <= query.max_score
+
+    return matches
+
+
+def _shortlist_ordered(rows: list[dict[str, Any]], query: ShortlistQuery) -> list[dict[str, Any]]:
+    descending = query.dir != "asc"  # None means newest or highest first
+    if query.sort == "found":
+        return sorted(rows, key=lambda row: row["created_at"], reverse=descending)
+    return sorted(rows, key=lambda row: (row["score"], row["created_at"]), reverse=descending)
+
+
+def _shortlist_item(
+    row: dict[str, Any], sections: BaseSections, decisions: dict[str, str]
+) -> ShortlistItem:
+    required, preferred, split = coverage_service.requirements(row)
+    result = coverage_service.coverage(sections, required, preferred, split, decisions)
+    return ShortlistItem(
+        id=row["id"],
+        score=row["score"],
+        title=row["title"],
+        company=row["company"],
+        city=_city(row["location"], row["region"]),
+        salary=format_salary(row["salary_min"], row["salary_max"]),
+        source=source_label(row["source"], row["external_id"]),
+        source_group=SOURCE_LABELS.get(row["source"], row["source"]),
+        matched_skills=row["matched_skills"],
+        missing_skills=row["missing_skills"],
+        reason=row["score_reason"] or "",
+        url=safe_url(row["url"]),
+        is_example=row["source"] == "example",
+        required_covered=coverage_service.covered(result.required),
+        required_total=len(result.required),
+        requirements_split=split,
+    )
 
 
 def detail(

@@ -265,4 +265,15 @@ describe("PlacePicker", () => {
       screen.getByText("Choose at least one place, or choose All of New Zealand."),
     ).toBeInTheDocument();
   });
+
+  it("does not show a blank saved place", async () => {
+    const onChange = vi.fn();
+    const user = userEvent.setup();
+    renderPicker(["", "Timaru"], onChange);
+    await screen.findByRole("checkbox", { name: "Timaru" });
+
+    expect(chipTexts()).toEqual(["Timaru"]);
+    await user.type(screen.getByLabelText("Type a place"), "Wellington{Enter}");
+    expect(onChange).toHaveBeenLastCalledWith(["Timaru", "Wellington"]);
+  });
 });

@@ -16,6 +16,17 @@ def get_company(conn: psycopg.Connection, company_id: UUID) -> dict[str, Any] | 
     ).fetchone()
 
 
+def get_companies(conn: psycopg.Connection, company_ids: list[UUID]) -> list[dict[str, Any]]:
+    return conn.execute(
+        """
+        select id, name, website, phone, email, linkedin_url, contacts_checked_at,
+               contacts_attempted_at
+        from companies where id = any(%s::uuid[])
+        """,
+        (company_ids,),
+    ).fetchall()
+
+
 def set_attempted(conn: psycopg.Connection, company_id: UUID, attempted_at: datetime) -> None:
     conn.execute(
         "update companies set contacts_attempted_at = %s where id = %s",
@@ -86,4 +97,19 @@ def list_recruiters(conn: psycopg.Connection, company_id: UUID) -> list[dict[str
         order by name
         """,
         (company_id,),
+    ).fetchall()
+
+
+def list_recruiters_many(
+    conn: psycopg.Connection, company_ids: list[UUID]
+) -> list[dict[str, Any]]:
+    """The recruiters of several employers, each row carrying its company_id."""
+    return conn.execute(
+        """
+        select company_id, name, title, email, phone, source_url
+        from contacts
+        where company_id = any(%s::uuid[]) and role = 'recruiter' and source = 'website'
+        order by company_id, name
+        """,
+        (company_ids,),
     ).fetchall()

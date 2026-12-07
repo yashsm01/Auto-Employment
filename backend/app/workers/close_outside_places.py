@@ -30,10 +30,11 @@ def main(argv: list[str] | None = None) -> int:
                 total += 1
         conn.commit()
 
+    noun = "job" if total == 1 else "jobs"
     if args.apply:
-        print(f"Closed {total} open jobs")
+        print(f"Closed {total} open {noun}")
     else:
-        print(f"{total} open jobs would be closed")
+        print(f"{total} open {noun} would be closed")
     return 0
 
 

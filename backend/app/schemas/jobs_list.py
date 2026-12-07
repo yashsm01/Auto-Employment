@@ -6,6 +6,8 @@ from uuid import UUID
 
 from pydantic import BaseModel
 
+from app.schemas.list_page import ListOption, SortDir
+
 StatusFilter = Literal[
     "all", "in_play", "shortlisted", "turned_down", "skipped", "closed_after_applying"
 ]
@@ -21,6 +23,7 @@ class JobFilters(BaseModel):
     found_within_days: Literal[7, 30] | None = None
     q: str | None = None
     sort: Literal["newest", "score"] = "newest"
+    dir: SortDir | None = None
 
 
 class JobRow(BaseModel):
@@ -30,6 +33,7 @@ class JobRow(BaseModel):
     town: str
     score: int | None
     source: str
+    source_group: str
     source_label: str
     url: str | None
     found_at: datetime
@@ -39,28 +43,12 @@ class JobRow(BaseModel):
     can_shortlist: bool
 
 
-class FilterOption(BaseModel):
-    value: str
-    label: str
-
-
-class StatusCounts(BaseModel):
-    all: int
-    in_play: int
-    shortlisted: int
-    turned_down: int
-    skipped: int
-    closed_after_applying: int
-
-
 class JobList(BaseModel):
     items: list[JobRow]
     total: int
     page: int
     page_size: int
-    counts: StatusCounts
-    sources: list[FilterOption]
-    towns: list[str]
+    options: dict[str, list[ListOption]]
 
 
 class ShortlistAnyway(BaseModel):

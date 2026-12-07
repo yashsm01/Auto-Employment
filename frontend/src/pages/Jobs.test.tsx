@@ -4,17 +4,24 @@ import { useLocation } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 
 import type { JobList, JobRow } from "../api/jobs";
+import type { components } from "../types/api";
 import { mockApi, renderPage } from "../test/utils";
 import Jobs from "./Jobs";
 
-const NO_COUNTS = {
-  all: 0,
-  in_play: 0,
-  shortlisted: 0,
-  turned_down: 0,
-  skipped: 0,
-  closed_after_applying: 0,
-};
+type ListOption = components["schemas"]["ListOption"];
+
+const STATUS_OPTIONS: [string, string][] = [
+  ["in_play", "In play"],
+  ["shortlisted", "Shortlisted"],
+  ["turned_down", "Turned down"],
+  ["skipped", "Skipped by you"],
+  ["closed_after_applying", "Closed after applying"],
+];
+
+/** The status choices in the order the API lists them, with the given counts (0 otherwise). */
+function statusOptions(counts: Record<string, number> = {}): ListOption[] {
+  return STATUS_OPTIONS.map(([value, label]) => ({ value, label, count: counts[value] ?? 0 }));
+}
 
 function job(overrides: Partial<JobRow> = {}): JobRow {
   return {
@@ -24,6 +31,7 @@ function job(overrides: Partial<JobRow> = {}): JobRow {
     town: "Auckland",
     score: 40,
     source: "trademe",
+    source_group: "Trade Me",
     source_label: "Trade Me",
     url: "https://example.invalid/job-1",
     found_at: "2026-12-05T09:00:00Z",
@@ -41,9 +49,18 @@ function jobList(overrides: Partial<JobList> = {}): JobList {
     total: 0,
     page: 1,
     page_size: 25,
-    counts: NO_COUNTS,
-    sources: [{ value: "trademe", label: "Trade Me" }],
-    towns: ["Auckland", "Wellington"],
+    options: {
+      status: statusOptions(),
+      source: [{ value: "trademe", label: "Trade Me", count: 0 }],
+      town: [
+        { value: "Auckland", label: "Auckland", count: 0 },
+        { value: "Wellington", label: "Wellington", count: 0 },
+      ],
+      found: [
+        { value: "7", label: "Last 7 days", count: 0 },
+        { value: "30", label: "Last 30 days", count: 0 },
+      ],
+    },
     ...overrides,
   };
 }
@@ -53,7 +70,7 @@ function fivePage(page: number, total: number): JobList {
     items: Array.from({ length: 5 }, (_, index) => job({ id: `job-${index}`, title: `Role ${index}` })),
     total,
     page,
-    counts: { ...NO_COUNTS, all: total, turned_down: total },
+    options: { ...jobList().options, status: statusOptions({ turned_down: total }) },
   });
 }
 
@@ -81,14 +98,42 @@ function renderJobs(route: string) {
   );
 }
 
-/** The list row for a job title, once the list has loaded. */
+/** The table row for a job title, once the list has loaded. */
 async function rowFor(title: string): Promise<HTMLElement> {
-  const row = (await screen.findByRole("link", { name: title })).closest("li");
+  const row = (await screen.findByRole("link", { name: title })).closest("tr");
   if (!row) throw new Error(`No row for ${title}`);
   return row;
 }
 
 describe("Jobs page", () => {
+  it("shows the job-board group, with the board under it when it differs", async () => {
+    mockApi({
+      "GET /applications": () => ({
+        body: jobList({
+          items: [
+            job({
+              id: "job-ats",
+              title: "Greenhouse Role",
+              source: "ats",
+              source_group: "Company site",
+              source_label: "Greenhouse",
+            }),
+            job({ id: "job-tm", title: "Trade Me Role" }),
+          ],
+          total: 2,
+        }),
+      }),
+    });
+    renderJobs("/jobs");
+
+    const ats = within(await rowFor("Greenhouse Role"));
+    expect(ats.getByText("Company site")).toBeInTheDocument();
+    expect(ats.getByText("Greenhouse")).toBeInTheDocument();
+    const tradeMe = within(await rowFor("Trade Me Role"));
+    expect(tradeMe.getAllByText("Trade Me")).toHaveLength(1);
+    expect(tradeMe.queryByText("Company site")).toBeNull();
+  });
+
   it("lists jobs with their reasons", async () => {
     mockApi({
       "GET /applications": () => ({
@@ -107,7 +152,7 @@ describe("Jobs page", () => {
             job({ id: "job-low", title: "Platform Engineer" }),
           ],
           total: 2,
-          counts: { ...NO_COUNTS, all: 2, turned_down: 2 },
+          options: { ...jobList().options, status: statusOptions({ turned_down: 2 }) },
         }),
       }),
     });
@@ -123,9 +168,10 @@ describe("Jobs page", () => {
     );
 
     const outside = within(await rowFor("Data Analyst"));
+    expect(outside.getByText("Harbour Data")).toBeInTheDocument();
     expect(outside.getByText("Outside New Zealand")).toBeInTheDocument();
     expect(outside.getByText("—")).toBeInTheDocument();
-    expect(outside.getByText(/Found 5 Dec 2026/)).toBeInTheDocument();
+    expect(outside.getByText("5 Dec")).toBeInTheDocument();
     expect(outside.queryByRole("button", { name: "Shortlist anyway" })).not.toBeInTheDocument();
 
     const low = within(await rowFor("Platform Engineer"));
@@ -133,26 +179,24 @@ describe("Jobs page", () => {
     expect(low.getByRole("button", { name: "Shortlist anyway" })).toBeInTheDocument();
   });
 
-  it("status tabs show counts and filter through the address", async () => {
+  it("status choices show counts and filter through the address", async () => {
     mockApi({
       "GET /applications": () => ({
         body: jobList({
           items: [job()],
           total: 1,
-          counts: { ...NO_COUNTS, all: 3, in_play: 1, turned_down: 2 },
+          options: { ...jobList().options, status: statusOptions({ in_play: 1, turned_down: 2 }) },
         }),
       }),
     });
     renderJobs("/jobs");
 
-    const turnedDown = await screen.findByRole("button", { name: "Turned down (2)" });
-    expect(screen.getByRole("button", { name: "All (3)" })).toHaveAttribute("aria-pressed", "true");
-    expect(turnedDown).toHaveAttribute("aria-pressed", "false");
+    const status = await screen.findByLabelText("Status");
+    expect(within(status).getByRole("option", { name: "Turned down (2)" })).toBeInTheDocument();
+    expect(within(status).getByRole("option", { name: "In play (1)" })).toBeInTheDocument();
 
-    await userEvent.click(turnedDown);
+    await userEvent.selectOptions(status, "turned_down");
 
-    expect(turnedDown).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByRole("button", { name: "All (3)" })).toHaveAttribute("aria-pressed", "false");
     await waitFor(() => expect(lastJobsQuery().get("status")).toBe("turned_down"));
     expect(screen.getByTestId("address")).toHaveTextContent("status=turned_down");
   });
@@ -186,7 +230,11 @@ describe("Jobs page", () => {
     let release: () => void = () => {};
     const calls = mockApi({
       "GET /applications": () => ({
-        body: jobList({ items: [job({ id: "job-1", title: "Backend Engineer" })], total: 1, counts: { ...NO_COUNTS, all: 1, turned_down: 1 } }),
+        body: jobList({
+          items: [job({ id: "job-1", title: "Backend Engineer" })],
+          total: 1,
+          options: { ...jobList().options, status: statusOptions({ turned_down: 1 }) },
+        }),
       }),
       "POST /applications/job-1/shortlist": () =>
         new Promise((resolve) => {
@@ -210,6 +258,40 @@ describe("Jobs page", () => {
     expect(calls.filter((call) => call.method === "POST")).toHaveLength(1);
   });
 
+  it("shows Shortlisted once after Shortlist anyway", async () => {
+    let shortlisted = false;
+    mockApi({
+      "GET /applications": () => ({
+        body: jobList({
+          items: [
+            job({
+              id: "job-1",
+              title: "Backend Engineer",
+              group: shortlisted ? "shortlisted" : "turned_down",
+              can_shortlist: !shortlisted,
+            }),
+          ],
+          total: 1,
+          options: { ...jobList().options, status: statusOptions({ turned_down: 1 }) },
+        }),
+      }),
+      "POST /applications/job-1/shortlist": () => {
+        shortlisted = true;
+        return { body: { id: "job-1", status: "shortlisted" } };
+      },
+    });
+    renderJobs("/jobs");
+    const row = within(await rowFor("Backend Engineer"));
+
+    await userEvent.click(await row.findByRole("button", { name: "Shortlist anyway" }));
+
+    await waitFor(() =>
+      expect(
+        screen.getAllByText("Shortlisted", { selector: "td *, td" }),
+      ).toHaveLength(1),
+    );
+  });
+
   it("a 409 shows the API message in its own row only (Review Focus 4)", async () => {
     mockApi({
       "GET /applications": () => ({
@@ -219,7 +301,7 @@ describe("Jobs page", () => {
             job({ id: "job-2", title: "Data Engineer" }),
           ],
           total: 2,
-          counts: { ...NO_COUNTS, all: 2, turned_down: 2 },
+          options: { ...jobList().options, status: statusOptions({ turned_down: 2 }) },
         }),
       }),
       "POST /applications/job-1/shortlist": () => ({
@@ -258,10 +340,18 @@ describe("Jobs page", () => {
   });
 
   it("filters match nothing: Clear filters empties the address and the search box", async () => {
+    // The first request is filtered and matches nothing; after Clear the jobs are there again.
+    let requests = 0;
     mockApi({
-      "GET /applications": () => ({
-        body: jobList({ total: 0, counts: { ...NO_COUNTS, all: 3, turned_down: 3 } }),
-      }),
+      "GET /applications": () => {
+        requests += 1;
+        if (requests === 1) {
+          return {
+            body: jobList({ total: 0, options: { ...jobList().options, status: statusOptions({ turned_down: 3 }) } }),
+          };
+        }
+        return { body: fivePage(1, 3) };
+      },
     });
     renderJobs("/jobs?status=turned_down&q=zzz");
 
@@ -269,13 +359,13 @@ describe("Jobs page", () => {
 
     expect(screen.getByTestId("address").textContent).toBe("");
     expect(screen.getByLabelText("Search title or company")).toHaveValue("");
-    expect(screen.getByRole("button", { name: "All (3)" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByLabelText("Status")).toHaveValue("");
   });
 
   it("page past the end says so and Go to page 1 requests page 1 (Review Focus 5)", async () => {
     mockApi({
       "GET /applications": () => ({
-        body: jobList({ items: [], total: 30, page: 9, counts: { ...NO_COUNTS, all: 30 } }),
+        body: jobList({ items: [], total: 30, page: 9, options: { ...jobList().options, status: statusOptions({ turned_down: 30 }) } }),
       }),
     });
     renderJobs("/jobs?page=9");
@@ -291,13 +381,13 @@ describe("Jobs page", () => {
   it("score range applies on Apply", async () => {
     mockApi({
       "GET /applications": () => ({
-        body: jobList({ items: [job()], total: 1, counts: { ...NO_COUNTS, all: 1, turned_down: 1 } }),
+        body: jobList({ items: [job()], total: 1, options: { ...jobList().options, status: statusOptions({ turned_down: 1 }) } }),
       }),
     });
     renderJobs("/jobs");
 
-    await userEvent.type(await screen.findByLabelText("Score from"), "40");
-    await userEvent.type(screen.getByLabelText("to"), "70");
+    await userEvent.type(await screen.findByLabelText("From"), "40");
+    await userEvent.type(screen.getByLabelText("To"), "70");
     await userEvent.click(screen.getByRole("button", { name: "Apply" }));
 
     await waitFor(() => expect(lastJobsQuery().get("min_score")).toBe("40"));
@@ -305,15 +395,81 @@ describe("Jobs page", () => {
     expect(screen.getByTestId("address").textContent).toBe("?min=40&max=70");
   });
 
+  it("refuses a score above 100", async () => {
+    mockApi({
+      "GET /applications": () => ({
+        body: jobList({ items: [job()], total: 1, options: { ...jobList().options, status: statusOptions({ turned_down: 1 }) } }),
+      }),
+    });
+    renderJobs("/jobs");
+    await screen.findByText("5 Dec");
+    const requests = vi.mocked(fetch).mock.calls.length;
+
+    await userEvent.type(screen.getByLabelText("From"), "120");
+    await userEvent.click(screen.getByRole("button", { name: "Apply" }));
+
+    expect(await screen.findByText("Use a score from 0 to 100")).toBeInTheDocument();
+    expect(vi.mocked(fetch).mock.calls.length).toBe(requests);
+    expect(screen.getByTestId("address").textContent).toBe("");
+  });
+
+  it("keeps the old rows with Updating… while filters change", async () => {
+    let release: () => void = () => {};
+    let requests = 0;
+    mockApi({
+      "GET /applications": () => {
+        requests += 1;
+        if (requests === 1) {
+          return { body: jobList({ items: [job({ id: "job-1", title: "Backend Engineer" })], total: 1, options: { ...jobList().options, status: statusOptions({ turned_down: 1 }) } }) };
+        }
+        return new Promise((resolve) => {
+          release = () => resolve({ body: jobList({ items: [job({ id: "job-2", title: "Data Engineer" })], total: 1, options: { ...jobList().options, status: statusOptions({ turned_down: 1 }) } }) });
+        });
+      },
+    });
+    renderJobs("/jobs");
+    await rowFor("Backend Engineer");
+
+    await userEvent.selectOptions(screen.getByLabelText("Source"), "trademe");
+
+    expect(await screen.findByText("Updating…")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Backend Engineer" })).toBeInTheDocument();
+
+    release();
+
+    expect(await screen.findByRole("link", { name: "Data Engineer" })).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText("Updating…")).not.toBeInTheDocument());
+  });
+
+  it("sorts by clicking the Score heading", async () => {
+    mockApi({
+      "GET /applications": () => ({
+        body: jobList({ items: [job()], total: 1, options: { ...jobList().options, status: statusOptions({ turned_down: 1 }) } }),
+      }),
+    });
+    renderJobs("/jobs");
+    await rowFor("Backend Engineer");
+    const table = screen.getByRole("table", { name: "Jobs" });
+
+    await userEvent.click(within(table).getByRole("button", { name: "Score" }));
+
+    await waitFor(() => expect(lastJobsQuery().get("sort")).toBe("score"));
+
+    await userEvent.click(within(table).getByRole("button", { name: "Score" }));
+
+    await waitFor(() => expect(lastJobsQuery().get("dir")).toBe("asc"));
+    expect(lastJobsQuery().get("sort")).toBe("score");
+  });
+
   it("drops a score outside 0 to 100 from the address so the API never gets it", async () => {
     mockApi({
       "GET /applications": () => ({
-        body: jobList({ items: [job()], total: 1, counts: { ...NO_COUNTS, all: 1, turned_down: 1 } }),
+        body: jobList({ items: [job()], total: 1, options: { ...jobList().options, status: statusOptions({ turned_down: 1 }) } }),
       }),
     });
     renderJobs("/jobs?min=150&max=-3");
 
-    await screen.findByText(/Found 5 Dec 2026/);
+    await screen.findByText("5 Dec");
 
     expect(lastJobsQuery().has("min_score")).toBe(false);
     expect(lastJobsQuery().has("max_score")).toBe(false);

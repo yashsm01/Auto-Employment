@@ -1,8 +1,9 @@
-"""The Activity feed: merges what the app already recorded into one newest-first list.
+"""The Activity feed: merges what the app already recorded into one list, filtered, sorted and
+paged like the other list pages.
 
 Ranges: "today" is the New Zealand day, from its midnight; "week" is the last seven days of 24
-hours; "all" has no start. The summary counts the whole range, before the kind filter and the
-item limit.
+hours; "all" has no start. The summary and "coming up" cover the whole range, whatever the
+filters, search and page are.
 """
 
 import re
@@ -25,10 +26,11 @@ from app.schemas.activity import (
     UpcomingFollowUp,
     WaitingJob,
 )
+from app.schemas.list_page import SortDir
 from app.services.application_service import source_label
 from app.services.lead_service import DROP_KEYS
+from app.services.list_paging import Facet, filter_and_count, page_of
 
-MAX_ITEMS = activity_repo.ROW_LIMIT
 _BOUNCE_PREFIX = "Bounced:"
 # Where an address was found, in the order to prefer when several facts hold it.
 _FACT_SOURCES = {
@@ -48,12 +50,28 @@ _FILTER_KINDS = {
     "whatsapp": {"whatsapp", "whatsapp_employer"},
     "searches": {"search"},
 }
-# The email rows each filter needs (see activity_repo.EMAIL_SCOPES).
-_EMAIL_SCOPE_FOR_KIND = {
-    "all": "all",
-    "emails": "emails",
-    "follow_ups": "follow_ups",
-    "replies": "bounced",
+# The kind facet's choices, in the order they are listed.
+_KIND_LABELS = {
+    "emails": "Emails",
+    "follow_ups": "Follow-ups",
+    "whatsapp": "WhatsApp",
+    "replies": "Replies",
+    "searches": "Searches",
+}
+_STATUS_LABELS = {
+    "sent": "Sent",
+    "delivered": "Delivered",
+    "queued": "Waiting",
+    "draft": "Draft",
+    "failed": "Failed",
+    "bounced": "Bounced",
+    "cancelled": "Cancelled",
+    "replied": "Replied",
+    "approved": "Approved",
+    "skipped": "Skipped",
+    "note": "Note",
+    "ok": "Done",
+    "error": "Search failed",
 }
 
 
@@ -199,8 +217,6 @@ def _search_item(row: dict[str, Any]) -> ActivityItem:
 
 
 def _keep(item: ActivityItem, kind: str) -> bool:
-    if kind == "all":
-        return True
     if kind == "replies":
         return item.kind == "reply" or (
             item.kind in {"email", "follow_up"} and item.status == "bounced"
@@ -232,60 +248,96 @@ def _coming_up(conn: psycopg.Connection, profile_id: UUID | str) -> ComingUp:
     )
 
 
+def _kinds(item: ActivityItem) -> list[str]:
+    return [name for name in _KIND_LABELS if _keep(item, name)]
+
+
+def _status_label(status: str) -> str:
+    if status in _STATUS_LABELS:
+        return _STATUS_LABELS[status]
+    text = status.replace("_", " ")
+    return text[:1].upper() + text[1:]
+
+
+def _matches(item: ActivityItem, q: str | None) -> bool:
+    needle = (q or "").strip().casefold()
+    return any(
+        needle in (text or "").casefold()
+        for text in (item.job_title, item.company, item.to, item.subject)
+    )
+
+
+def _sort_key(item: ActivityItem) -> tuple:
+    return (item.at, item.kind, str(item.application_id or ""), item.text or "")
+
+
 def view(conn: psycopg.Connection, profile_id: UUID | str, range_: str, kind: str,
-         now: datetime) -> ActivityView:
+         now: datetime, *, q: str | None = None, status: str | None = None,
+         dir: SortDir = "desc", page: int = 1, page_size: int = 25) -> ActivityView:
+    """One page of the feed. Every kind is loaded for the range; `kind` and `status` choose
+    rows, `q` searches the job, company, recipient and subject, and `dir` sorts by time."""
     start = _range_start(range_, now)
     items: list[ActivityItem] = []
 
-    if kind in _EMAIL_SCOPE_FOR_KIND:
-        email_rows = activity_repo.email_rows(
-            conn, profile_id, start, _EMAIL_SCOPE_FOR_KIND[kind]
-        )
-        company_ids = list({row["company_id"] for row in email_rows if row["company_id"]})
-        facts = _fact_index(activity_repo.address_facts(conn, company_ids))
-        recruiters = {
-            (row["company_id"], row["email"].strip().lower())
-            for row in activity_repo.recruiter_addresses(conn, company_ids)
-        }
-        saved = {
-            (row["company_id"], row["email"].strip().lower())
-            for row in activity_repo.company_saved_emails(conn, company_ids)
-        }
-        items += [_email_item(row, facts, recruiters, saved) for row in email_rows]
+    email_rows = activity_repo.email_rows(conn, profile_id, start)
+    company_ids = list({row["company_id"] for row in email_rows if row["company_id"]})
+    facts = _fact_index(activity_repo.address_facts(conn, company_ids))
+    recruiters = {
+        (row["company_id"], row["email"].strip().lower())
+        for row in activity_repo.recruiter_addresses(conn, company_ids)
+    }
+    saved = {
+        (row["company_id"], row["email"].strip().lower())
+        for row in activity_repo.company_saved_emails(conn, company_ids)
+    }
+    items += [_email_item(row, facts, recruiters, saved) for row in email_rows]
 
-    if kind in ("all", "whatsapp"):
-        notifications = activity_repo.notification_rows(conn, profile_id, start)
-        linked_ids = {_dedupe_application_id(row["dedupe_key"]) for row in notifications}
-        linked = activity_repo.applications_for_profile(
-            conn, profile_id, [app_id for app_id in linked_ids if app_id]
-        )
-        items += [_whatsapp_item(row, linked) for row in notifications]
-        items += [
-            _employer_whatsapp_item(row)
-            for row in activity_repo.employer_whatsapp_rows(conn, profile_id, start)
-        ]
-
-    if kind in ("all", "replies"):
-        items += [
-            _event_item(row, "reply")
-            for row in activity_repo.event_rows(conn, profile_id, ("replied",), start)
-        ]
-    if kind == "all":
-        items += [
-            _event_item(row, "step")
-            for row in activity_repo.event_rows(
-                conn, profile_id, ("approved", "skipped", "note"), start
-            )
-        ]
-    if kind in ("all", "searches"):
-        items += [_search_item(row) for row in activity_repo.search_rows(conn, start)]
+    notifications = activity_repo.notification_rows(conn, profile_id, start)
+    linked_ids = {_dedupe_application_id(row["dedupe_key"]) for row in notifications}
+    linked = activity_repo.applications_for_profile(
+        conn, profile_id, [app_id for app_id in linked_ids if app_id]
+    )
+    items += [_whatsapp_item(row, linked) for row in notifications]
+    items += [
+        _employer_whatsapp_item(row)
+        for row in activity_repo.employer_whatsapp_rows(conn, profile_id, start)
+    ]
+    items += [
+        _event_item(row, "reply")
+        for row in activity_repo.event_rows(conn, profile_id, ("replied",), start)
+    ]
+    steps = ("approved", "skipped", "note")
+    items += [
+        _event_item(row, "step")
+        for row in activity_repo.event_rows(conn, profile_id, steps, start)
+    ]
+    items += [_search_item(row) for row in activity_repo.search_rows(conn, start)]
 
     summary = ActivitySummary(**activity_repo.summary_counts(conn, profile_id, start))
-    kept = [item for item in items if _keep(item, kind)]
-    kept.sort(
-        key=lambda item: (item.at, item.kind, str(item.application_id or ""), item.text or ""),
-        reverse=True,
-    )
+    facets = [
+        Facet(
+            name="kind",
+            chosen=None if kind == "all" else kind,
+            values=_kinds,
+            label=lambda value: _KIND_LABELS[value],
+            order=list(_KIND_LABELS),
+        ),
+        Facet(
+            name="status",
+            chosen=status,
+            values=lambda item: [item.status],
+            label=_status_label,
+            order=list(_STATUS_LABELS),
+        ),
+    ]
+    kept, options = filter_and_count(items, facets, lambda item: _matches(item, q))
+    ordered = sorted(kept, key=_sort_key, reverse=dir == "desc")
     return ActivityView(
-        items=kept[:MAX_ITEMS], summary=summary, coming_up=_coming_up(conn, profile_id)
+        items=page_of(ordered, page, page_size),
+        total=len(ordered),
+        page=page,
+        page_size=page_size,
+        options=options,
+        summary=summary,
+        coming_up=_coming_up(conn, profile_id),
     )

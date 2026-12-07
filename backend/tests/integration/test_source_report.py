@@ -12,6 +12,7 @@ from app.graphs.lead.deps import LeadDeps
 from app.graphs.runner import run_graph
 from app.main import create_app
 from app.providers.company.places import PlaceMatch
+from app.schemas.employer import EmployerQuery
 from app.services import employer_service
 from app.services.employer_service import discovery_queries
 from tests.factories import NOW, make_job, make_prefs, make_resume
@@ -165,7 +166,8 @@ def test_discovery_saves_employers_from_google_maps(conn):
     assert note["source"] == "Google Maps"
     assert note["status"] == "ok"
     assert "2 employers" in note["detail"]
-    names = [item.name for item in employer_service.list_saved(conn, UUID(PROFILE_ID)).items]
+    listed = employer_service.list_saved(conn, UUID(PROFILE_ID), EmployerQuery(), 0)
+    names = [item.name for item in listed.items]
     assert names == ["Employer 1", "Employer 2"]
 
 
@@ -180,12 +182,12 @@ def test_discovery_stops_at_the_daily_limit(conn):
 def test_discovery_does_not_bring_back_a_removed_employer(conn):
     profile_id = UUID(PROFILE_ID)
     _discover(conn, FakePlaces(), per_run=1)
-    saved = employer_service.list_saved(conn, profile_id).items[0]
+    saved = employer_service.list_saved(conn, profile_id, EmployerQuery(), 0).items[0]
     employer_service.remove(conn, profile_id, saved.id)
 
     _discover(conn, FakePlaces(), per_run=1)
 
-    assert employer_service.list_saved(conn, profile_id).items == []
+    assert employer_service.list_saved(conn, profile_id, EmployerQuery(), 0).items == []
 
 
 def test_discovery_reports_a_maps_failure(conn):

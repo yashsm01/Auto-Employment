@@ -117,6 +117,25 @@ describe("Settings", () => {
     expect(screen.queryByRole("button", { name: "Send me a test WhatsApp" })).not.toBeInTheDocument();
   });
 
+  it("says why Save is greyed out", async () => {
+    mockApi({
+      "GET /settings/phase4": () => ({ body: view() }),
+      "GET /auto-mode": () => ({ body: autoMode }),
+      "GET /settings/follow-ups": () => ({ body: { mode: "auto" } }),
+    });
+    renderPage(<Settings />);
+
+    const card = await screen.findByRole("region", { name: "Auto mode" });
+    const score = within(card).getByLabelText("Minimum score");
+    await userEvent.clear(score);
+    await userEvent.type(score, "120");
+
+    expect(within(card).getByText("Use a score from 0 to 100.")).toBeInTheDocument();
+    expect(score).toHaveAttribute("aria-invalid", "true");
+    expect(score).toHaveAccessibleDescription("Use a score from 0 to 100.");
+    expect(within(card).getByRole("button", { name: "Save auto mode" })).toBeDisabled();
+  });
+
   it("switches auto mode on with its limits", async () => {
     const calls = mockApi({
       "GET /settings/phase4": () => ({ body: view() }),

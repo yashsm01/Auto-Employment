@@ -17,6 +17,7 @@ export type JobQuery = {
   found_within_days?: "7" | "30";
   q?: string;
   sort?: "newest" | "score";
+  dir?: "asc" | "desc";
   page?: number;
 };
 

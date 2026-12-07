@@ -4,6 +4,10 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from app.schemas.list_page import ListOption
+
+ActivityKind = Literal["all", "emails", "follow_ups", "whatsapp", "replies", "searches"]
+
 
 class SearchSource(BaseModel):
     source: str
@@ -76,5 +80,9 @@ class ComingUp(BaseModel):
 
 class ActivityView(BaseModel):
     items: list[ActivityItem]
+    total: int
+    page: int
+    page_size: int
+    options: dict[str, list[ListOption]]
     summary: ActivitySummary
     coming_up: ComingUp

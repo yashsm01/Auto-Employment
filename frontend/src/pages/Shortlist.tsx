@@ -2,172 +2,270 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { DecisionAction } from "../api/applications";
-import type { ShortlistItem } from "../api/pipeline";
+import type { ShortlistItem, ShortlistQuery } from "../api/pipeline";
+import { PageHeader } from "../components/PageHeader";
 import { ErrorNotice, ExampleTag, SuccessNotice } from "../components/Notice";
+import DataTable, { type Column } from "../components/list/DataTable";
+import FilterBar, { type ExtraChip, type FilterDef } from "../components/list/FilterBar";
+import Pager from "../components/list/Pager";
+import ScoreRange, { scoreChipLabel } from "../components/list/ScoreRange";
+import { pick, useListParams, type ListParams } from "../hooks/useListParams";
 import { useDecision, useShortlist } from "../hooks/useShortlist";
 
-const ALL = "All";
-const HIGH = "Score 80+";
-const HIGH_SCORE = 80;
+const SORT_KEYS = ["score", "found"] as const;
+const DIRS = ["asc", "desc"] as const;
+const SEARCH_MAX_LENGTH = 100;
 
-function matchesFilter(item: ShortlistItem, filter: string): boolean {
-  if (filter === ALL) return true;
-  if (filter === HIGH) return item.score >= HIGH_SCORE;
-  return item.city === filter;
+// A score is kept only when it is a whole number from 0 to 100, so the API never gets a bad one.
+function parseScore(value: string): number | undefined {
+  if (value.trim() === "") return undefined;
+  const score = Number(value);
+  return Number.isInteger(score) && score >= 0 && score <= 100 ? score : undefined;
 }
 
-function JobCard({
-  item,
-  busy,
-  onDecide,
-}: {
-  item: ShortlistItem;
-  busy: boolean;
-  onDecide: (action: DecisionAction) => void;
-}) {
-  return (
-    <article className="card flex flex-wrap items-center gap-4">
-      <div className="grid size-14 flex-none place-items-center rounded-[14px] bg-brand-soft font-display text-xl font-extrabold text-brand-dark">
-        <span className="sr-only">Match score </span>
-        {item.score}
-      </div>
-      <div className="flex min-w-0 flex-[1_1_320px] flex-col gap-1.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 className="m-0 text-base font-bold">{item.title}</h2>
-          <span className="rounded-full bg-column px-2.5 py-0.5 text-xs font-semibold text-slate">
-            {item.source}
-          </span>
-        </div>
-        <span className="text-sm text-muted">
-          {item.company} · {item.city} · {item.salary}
-        </span>
-        <div className="flex flex-wrap gap-1.5">
-          {item.required_total > 0 && (
-            <span className="rounded-md bg-brand-soft px-2 py-0.5 text-xs text-brand-dark">
-              {item.requirements_split
-                ? `Skills: ${item.required_covered} of ${item.required_total} required`
-                : `Skills: ${item.required_covered} of ${item.required_total} in the ad`}
-            </span>
-          )}
-          {item.matched_skills.map((skill) => (
-            <span key={skill} className="rounded-md bg-ok-soft px-2 py-0.5 text-xs text-ok">
-              {skill}
-            </span>
-          ))}
-          {item.missing_skills.map((skill) => (
-            <span key={skill} className="rounded-md bg-bad-soft px-2 py-0.5 text-xs text-bad">
-              Missing: {skill}
-            </span>
-          ))}
-        </div>
-        <span className="text-[13px] text-muted">{item.reason}</span>
-      </div>
-      <div className="flex flex-wrap gap-2">
-        <Link className="btn" to={`/jobs/${item.id}`} aria-label={`Open ${item.title}`}>
-          Open
-        </Link>
-        {item.url && (
-          <a className="btn" href={item.url} target="_blank" rel="noopener noreferrer">
-            View post
-          </a>
-        )}
-        <button
-          type="button"
-          className="btn"
-          disabled={busy}
-          aria-label={`Skip ${item.title}`}
-          onClick={() => onDecide("skip")}
-        >
-          Skip
-        </button>
-        <button
-          type="button"
-          className="btn btn-primary"
-          disabled={busy}
-          aria-label={`Approve ${item.title}`}
-          onClick={() => onDecide("approve")}
-        >
-          Approve
-        </button>
-      </div>
-    </article>
+/** The sort the table shows and the API gets. Highest score first unless the address says otherwise. */
+function sortFrom(params: ListParams): { key: (typeof SORT_KEYS)[number]; dir: "asc" | "desc" } {
+  return {
+    key: pick(params.value("sort"), SORT_KEYS) ?? "score",
+    dir: pick(params.value("dir"), DIRS) ?? "desc",
+  };
+}
+
+/** The shortlist request for the address. Values the API does not know are left out. */
+function shortlistQuery(params: ListParams): ShortlistQuery {
+  const sort = sortFrom(params);
+  // A hand-edited address can hold a longer search than the server accepts, so keep its start.
+  const q = params.value("q").slice(0, SEARCH_MAX_LENGTH).trim();
+  return {
+    q: q || undefined,
+    place: params.value("place") || undefined,
+    source: params.value("source") || undefined,
+    min_score: parseScore(params.value("min")),
+    max_score: parseScore(params.value("max")),
+    sort: sort.key,
+    dir: sort.dir,
+    page: params.page > 1 ? params.page : undefined,
+  };
+}
+
+function hasFilters(query: ShortlistQuery): boolean {
+  return Boolean(
+    query.q ||
+      query.place ||
+      query.source ||
+      query.min_score !== undefined ||
+      query.max_score !== undefined,
   );
 }
 
+function skillsText(item: ShortlistItem): string {
+  if (item.required_total === 0) return "";
+  const basis = item.requirements_split ? "required" : "in the ad";
+  return `${item.required_covered} of ${item.required_total} ${basis}`;
+}
+
 export default function Shortlist() {
-  const { data, error, isPending } = useShortlist();
+  const params = useListParams();
+  const query = shortlistQuery(params);
+  const { data, error, isPending, isPlaceholderData } = useShortlist(query);
   const decision = useDecision();
-  const [selected, setSelected] = useState(ALL);
   const [message, setMessage] = useState<string | null>(null);
-
-  if (isPending) return <p className="text-muted">Loading your shortlist…</p>;
-  if (error) return <ErrorNotice message={error.message} />;
-
-  const cities = [...new Set(data.items.map((item) => item.city))];
-  const filters = [ALL, HIGH, ...cities];
-  const active = filters.includes(selected) ? selected : ALL;
-  const visible = data.items.filter((item) => matchesFilter(item, active));
+  const showNoJobs = data?.total === 0 && !hasFilters(query);
 
   const handleDecision = (item: ShortlistItem, action: DecisionAction) => {
     setMessage(null);
+    // Deciding the only row on a later page would leave that page empty, so step back a page.
+    const stepBack = data?.items.length === 1 && params.page > 1;
     decision.mutate(
       { item, action },
       {
-        onSuccess: () =>
+        onSuccess: () => {
           setMessage(
             action === "approve"
               ? `Approved ${item.title}. It is waiting for resume tailoring.`
               : `Skipped ${item.title}.`,
-          ),
+          );
+          if (stepBack) params.goToPage(params.page - 1);
+        },
       },
     );
   };
 
+  const columns: Column<ShortlistItem>[] = [
+    {
+      key: "score",
+      header: "Score",
+      sortKey: "score",
+      defaultDir: "desc",
+      cell: (item) => (
+        <span className="font-display text-lg font-extrabold text-brand-dark">{item.score}</span>
+      ),
+    },
+    {
+      key: "job",
+      header: "Job",
+      cell: (item) => (
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <span className="font-bold">{item.title}</span>
+          <span className="text-muted">{item.company}</span>
+        </div>
+      ),
+    },
+    { key: "place", header: "Place", cell: (item) => item.city },
+    { key: "salary", header: "Salary", cell: (item) => item.salary },
+    { key: "skills", header: "Skills", cell: (item) => skillsText(item) },
+    {
+      key: "source",
+      header: "Source",
+      cell: (item) => (
+        <div className="flex flex-col gap-0.5">
+          <span>{item.source_group}</span>
+          {item.source !== item.source_group && (
+            <span className="text-xs text-muted">{item.source}</span>
+          )}
+        </div>
+      ),
+    },
+    {
+      key: "actions",
+      header: "",
+      cell: (item) => {
+        const busy = decision.isPending && decision.variables?.item.id === item.id;
+        return (
+          <div className="flex flex-wrap gap-2">
+            <Link className="btn" to={`/jobs/${item.id}`} aria-label={`Open ${item.title}`}>
+              Open
+            </Link>
+            <button
+              type="button"
+              className="btn"
+              disabled={busy}
+              aria-label={`Skip ${item.title}`}
+              onClick={() => handleDecision(item, "skip")}
+            >
+              Skip
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={busy}
+              aria-label={`Approve ${item.title}`}
+              onClick={() => handleDecision(item, "approve")}
+            >
+              Approve
+            </button>
+          </div>
+        );
+      },
+    },
+  ];
+
+  const details = (item: ShortlistItem) => (
+    <div className="flex flex-col gap-3 text-sm">
+      <div className="flex flex-wrap gap-1.5">
+        {item.matched_skills.map((skill) => (
+          <span key={skill} className="rounded-md bg-ok-soft px-2 py-0.5 text-xs text-ok">
+            {skill}
+          </span>
+        ))}
+        {item.missing_skills.map((skill) => (
+          <span key={skill} className="rounded-md bg-bad-soft px-2 py-0.5 text-xs text-bad">
+            Missing: {skill}
+          </span>
+        ))}
+      </div>
+      <span className="text-muted">{item.reason}</span>
+      {item.url && (
+        <a
+          className="font-semibold text-brand-dark"
+          href={item.url}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          View post
+        </a>
+      )}
+    </div>
+  );
+
+  const filterDefs: FilterDef[] = [
+    { name: "place", label: "Place", options: data?.options.place ?? [] },
+    { name: "source", label: "Source", options: data?.options.source ?? [] },
+  ];
+  const filterValues = {
+    place: query.place ?? "",
+    source: query.source ?? "",
+  };
+  const minText = query.min_score !== undefined ? String(query.min_score) : "";
+  const maxText = query.max_score !== undefined ? String(query.max_score) : "";
+  const scoreChip = scoreChipLabel(minText, maxText);
+  const extraChips: ExtraChip[] = scoreChip
+    ? [{ key: "score", label: scoreChip, onRemove: () => params.update({ min: "", max: "" }) }]
+    : [];
+
   return (
     <>
-      <header className="flex flex-col items-start gap-1.5">
-        {data.items.some((item) => item.is_example) && <ExampleTag />}
-        <h1 className="m-0 font-display text-[28px] font-extrabold tracking-tight">Shortlist</h1>
-        <p className="m-0 text-muted">
-          Jobs that scored well against your resume. Approve to tailor a resume, or skip to pass.
-        </p>
-      </header>
+      <PageHeader
+        title="Shortlist"
+        description="Jobs that scored well against your resume. Approve to tailor a resume, or skip to pass."
+        tag={data?.items.some((item) => item.is_example) ? <ExampleTag /> : null}
+      />
 
       {message && <SuccessNotice message={message} />}
       {decision.error && <ErrorNotice message={decision.error.message} />}
+      {error && <ErrorNotice message={error.message} />}
+      {isPending && <p className="text-muted">Loading…</p>}
 
-      {data.items.length === 0 ? (
-        <p className="card m-0 text-muted">
-          No jobs on your shortlist right now. Run a search from the Pipeline page.
-        </p>
-      ) : (
-        <>
-          <div className="flex flex-wrap items-center gap-2">
-            {filters.map((filter) => (
-              <button
-                key={filter}
-                type="button"
-                aria-pressed={filter === active}
-                className={`chip ${filter === active ? "chip-on" : ""}`}
-                onClick={() => setSelected(filter)}
-              >
-                {filter}
-              </button>
-            ))}
-            <span className="ml-auto text-[13px] text-muted">{visible.length} shown</span>
-          </div>
-          <div className="flex flex-col gap-3">
-            {visible.map((item) => (
-              <JobCard
-                key={item.id}
-                item={item}
-                busy={decision.isPending && decision.variables?.item.id === item.id}
-                onDecide={(action) => handleDecision(item, action)}
+      {data &&
+        (showNoJobs ? (
+          <p className="card m-0 text-muted">
+            No jobs on your shortlist right now. Run a search from the Pipeline page.
+          </p>
+        ) : (
+          <>
+            <FilterBar
+              searchLabel="Search title or company"
+              search={query.q ?? ""}
+              onSearch={(q) => params.update({ q })}
+              filters={filterDefs}
+              values={filterValues}
+              onFilter={(name, value) => params.update({ [name]: value })}
+              extraChips={extraChips}
+              total={data.total}
+              updating={isPlaceholderData}
+              onClear={() => params.clear()}
+            >
+              <ScoreRange
+                min={minText}
+                max={maxText}
+                onApply={(min, max) => params.update({ min, max })}
               />
-            ))}
-          </div>
-        </>
-      )}
+            </FilterBar>
+            <DataTable<ShortlistItem>
+              label="Shortlist"
+              rows={data.items}
+              rowKey={(item) => item.id}
+              rowName={(item) => item.title}
+              columns={columns}
+              sort={sortFrom(params)}
+              onSort={params.sortBy}
+              detail={details}
+              updating={isPlaceholderData}
+              empty={
+                data.total === 0 ? (
+                  <p className="card m-0 text-muted">No jobs match these filters</p>
+                ) : null
+              }
+            />
+            <Pager
+              page={params.page}
+              pageSize={data.page_size}
+              total={data.total}
+              shown={data.items.length}
+              onPage={params.goToPage}
+            />
+          </>
+        ))}
     </>
   );
 }

@@ -140,8 +140,10 @@ type Props = {
   onOnlyTheseChange: (onlyThese: boolean) => void;
 };
 
-export default function PlacePicker({ value, onChange, onlyThese, onOnlyTheseChange }: Props) {
+export default function PlacePicker({ value: saved, onChange, onlyThese, onOnlyTheseChange }: Props) {
   const { data, error, isPending } = usePlaceRegions();
+  // Blank saved places are never shown, and every change emitted below is built from the rest.
+  const value = saved.filter((item) => item.trim() !== "");
   const groupId = useId();
   const inputId = useId();
   const [draft, setDraft] = useState("");

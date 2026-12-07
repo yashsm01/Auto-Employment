@@ -1,4 +1,5 @@
 import { screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
 import type { AgentCard, AgentRun, AgentStep, AgentsView, StepPlan } from "../api/agents";
@@ -150,6 +151,7 @@ describe("Agents page", () => {
       }),
     );
     const resume = screen.getByRole("region", { name: "Resume" });
+    await userEvent.click(within(resume).getByRole("button", { name: "6 steps · Show steps" }));
 
     expect(within(resume).getByText("Data Engineer at Example Freight Tech")).toBeInTheDocument();
     expect(within(resume).getByText("CV saved and ready to review")).toBeInTheDocument();
@@ -300,6 +302,13 @@ describe("Agents page", () => {
     ).toBeInTheDocument();
   });
 
+  it("says one step, not one steps", async () => {
+    await renderAgents(agentsView({ resume: { steps: [RESUME_PLAN[0]] } }));
+
+    const resume = screen.getByRole("region", { name: "Resume" });
+    expect(within(resume).getByRole("button", { name: "1 step · Show steps" })).toBeInTheDocument();
+  });
+
   it("an old resume run with no step log says so", async () => {
     await renderAgents(
       agentsView({
@@ -307,8 +316,54 @@ describe("Agents page", () => {
       }),
     );
     const resume = screen.getByRole("region", { name: "Resume" });
+    await userEvent.click(within(resume).getByRole("button", { name: "6 steps · Show steps" }));
 
     expect(within(resume).getByText("No step log for this run.")).toBeInTheDocument();
+  });
+
+  it("folds the steps of an agent that is not running", async () => {
+    await renderAgents(
+      agentsView({
+        resume: {
+          latest_run: run({
+            summary: "CV saved and ready to review",
+            steps: [step({ node: "save_resume", status: "done", summary: "Saved to ready" })],
+          }),
+        },
+      }),
+    );
+    const resume = screen.getByRole("region", { name: "Resume" });
+    const toggle = within(resume).getByRole("button", { name: "6 steps · Show steps" });
+
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(within(resume).queryByText("Make the PDF")).toBeNull();
+
+    await userEvent.click(toggle);
+
+    expect(within(resume).getByRole("button", { name: "Hide steps" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(within(resume).getByText("Make the PDF")).toBeInTheDocument();
+  });
+
+  it("keeps a failed agent's steps open", async () => {
+    await renderAgents(
+      agentsView({
+        resume: {
+          latest_run: run({
+            status: "error",
+            error: "Run failed",
+            finished_at: null,
+            steps: [step({ node: "tailor", status: "error", error: "Tailoring failed" })],
+          }),
+        },
+      }),
+    );
+    const resume = screen.getByRole("region", { name: "Resume" });
+
+    expect(within(resume).getByText("Make the PDF")).toBeInTheDocument();
+    expect(within(resume).queryByRole("button", { name: /steps$|Hide steps/ })).toBeNull();
   });
 
   it("an agent with no runs says so", async () => {

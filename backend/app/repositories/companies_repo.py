@@ -233,3 +233,17 @@ def list_facts(conn: psycopg.Connection, company_id: UUID) -> list[dict[str, Any
         """,
         (company_id,),
     ).fetchall()
+
+
+def list_facts_many(conn: psycopg.Connection, company_ids: list[UUID]) -> list[dict[str, Any]]:
+    """The facts of several employers, each row carrying its company_id."""
+    return conn.execute(
+        """
+        select company_id, field, value, source, confidence, source_url
+        from company_facts
+        where company_id = any(%s::uuid[])
+          and field not in ('site_unreadable', 'no_unsolicited', 'whatsapp_invite')
+        order by company_id, field, fetched_at desc
+        """,
+        (company_ids,),
+    ).fetchall()

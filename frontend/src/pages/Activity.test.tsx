@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -9,6 +9,10 @@ import Activity, { searchReadLine } from "./Activity";
 function view(overrides: Partial<ActivityView> = {}): ActivityView {
   return {
     items: [],
+    total: 0,
+    page: 1,
+    page_size: 25,
+    options: {},
     summary: {
       emails_sent: 0,
       follow_ups_sent: 0,
@@ -21,6 +25,11 @@ function view(overrides: Partial<ActivityView> = {}): ActivityView {
     coming_up: { queued: [], follow_ups_due: [], waiting_for_email: [] },
     ...overrides,
   };
+}
+
+/** A list reply whose items are the whole list, with no filter choices unless given. */
+function listed(items: ActivityItem[], overrides: Partial<ActivityView> = {}): ActivityView {
+  return view({ items, total: items.length, ...overrides });
 }
 
 function searchItem(overrides: Partial<ActivityItem> = {}): ActivityItem {
@@ -108,19 +117,157 @@ const whatsappFailed = {
   shortlisted: null,
 };
 
+/** Every GET /activity request, as URLs, in order. */
+function activityUrls(): URL[] {
+  return vi
+    .mocked(globalThis.fetch)
+    .mock.calls.filter(([, init]) => (init?.method ?? "GET") === "GET")
+    .map(([url]) => new URL(String(url)))
+    .filter((url) => url.pathname === "/activity");
+}
+
+const lastQuery = () => activityUrls().at(-1)!.searchParams;
+
+/** The table row that shows a job or search name, once the list has loaded. */
+async function rowFor(name: string): Promise<HTMLElement> {
+  const row = (await screen.findByText(name)).closest("tr");
+  if (!row) throw new Error(`No row for ${name}`);
+  return row;
+}
+
+async function openRow(user: ReturnType<typeof userEvent.setup>, name: string) {
+  await user.click(await screen.findByRole("button", { name: `Show details for ${name}` }));
+}
+
+// The table's cells: the details toggle, When, What, Job or employer, Status.
+const STATUS_CELL = 4;
+
+function statusChipIn(row: HTMLElement): HTMLElement {
+  return within(row).getAllByRole("cell")[STATUS_CELL].firstElementChild as HTMLElement;
+}
+
 describe("Activity", () => {
-  it("shows emails with where the job and address came from", async () => {
+  it("opens on the last 7 days", async () => {
+    mockApi({ "GET /activity": () => ({ body: view() }) });
+    renderPage(<Activity />, "/activity");
+
+    await screen.findByText("Nothing has happened in this period yet.");
+
+    expect(lastQuery().get("range")).toBe("week");
+    expect(screen.getByLabelText("Period")).toHaveValue("week");
+  });
+
+  it("keeps the period when clearing filters", async () => {
     mockApi({
       "GET /activity": () => ({
-        body: view({
-          items: [emailItem],
-          summary: { ...view().summary, emails_sent: 1 },
+        body: listed([], {
+          options: { kind: [{ value: "emails", label: "Emails", count: 0 }], status: [] },
         }),
       }),
     });
+    const user = userEvent.setup();
+    renderPage(<Activity />, "/activity?period=all&kind=emails&q=freight");
+    await screen.findByText("No activity matches these filters");
+
+    await user.click(screen.getByRole("button", { name: "Clear filters" }));
+
+    await waitFor(() => expect(lastQuery().get("kind")).toBeNull());
+    expect(lastQuery().get("range")).toBe("all");
+    expect(lastQuery().get("q")).toBeNull();
+    expect(screen.getByLabelText("Period")).toHaveValue("all");
+  });
+
+  it("opens a row to show the message", async () => {
+    mockApi({ "GET /activity": () => ({ body: listed([whatsappFailed]) }) });
+    const user = userEvent.setup();
+    renderPage(<Activity />, "/activity");
+
+    expect(screen.queryByText("Twilio rejected the number")).not.toBeInTheDocument();
+    await openRow(user, "Data Engineer");
+
+    expect(screen.getByText("Sent your application to Example Freight Tech.")).toBeInTheDocument();
+    expect(screen.getByText("Twilio rejected the number")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Hide details for Data Engineer" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+  });
+
+  it("keeps an open row open after the minute refresh", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      // The refresh adds a newer row above the open one, so a row must stay open by its
+      // content rather than its position.
+      let current = [whatsappFailed];
+      mockApi({ "GET /activity": () => ({ body: listed(current) }) });
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      renderPage(<Activity />, "/activity");
+      await openRow(user, "Data Engineer");
+      const before = activityUrls().length;
+
+      current = [{ ...whatsappFailed, job_title: "Newer Role", at: "2026-11-28T09:45:00Z" }, whatsappFailed];
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+
+      await screen.findByText("Newer Role");
+      await waitFor(() => expect(activityUrls().length).toBeGreaterThan(before));
+      expect(screen.getByText("Twilio rejected the number")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Hide details for Data Engineer" })).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
+      expect(screen.getByRole("button", { name: "Show details for Newer Role" })).toHaveAttribute(
+        "aria-expanded",
+        "false",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("sends a status the table does not name, such as a running search", async () => {
+    mockApi({
+      "GET /activity": () => ({
+        body: listed([], {
+          options: { kind: [], status: [{ value: "running", label: "Running", count: 1 }] },
+        }),
+      }),
+    });
+    renderPage(<Activity />, "/activity?status=running");
+
+    await screen.findByText("No activity matches these filters");
+
+    expect(lastQuery().get("status")).toBe("running");
+  });
+
+  it("shows a status named like an object property as written, not as a label", async () => {
+    mockApi({ "GET /activity": () => ({ body: listed([searchItem({ status: "constructor" })]) }) });
+    renderPage(<Activity />);
+
+    expect(await screen.findByText("Constructor")).toBeInTheDocument();
+  });
+
+  it("drops an address status that does not fit the status pattern", async () => {
+    mockApi({ "GET /activity": () => ({ body: view() }) });
+    renderPage(<Activity />, "/activity?status=Bad-Value");
+
+    await screen.findByText("Nothing has happened in this period yet.");
+
+    expect(lastQuery().get("status")).toBeNull();
+  });
+
+  it("shows emails with where the job and address came from once the row is open", async () => {
+    mockApi({
+      "GET /activity": () => ({
+        body: listed([emailItem], { summary: { ...view().summary, emails_sent: 1 } }),
+      }),
+    });
+    const user = userEvent.setup();
     renderPage(<Activity />, "/activity");
 
     expect(await screen.findByText("Email sent")).toBeInTheDocument();
+    await openRow(user, "Data Engineer");
     expect(screen.getByText("to jobs@example.co.nz")).toBeInTheDocument();
     expect(screen.getByText("job from: Trade Me")).toBeInTheDocument();
     expect(screen.getByText("email found in: the advert")).toBeInTheDocument();
@@ -157,27 +304,33 @@ describe("Activity", () => {
     expect(tileValue("Failed")).toBe("1");
   });
 
-  it("gives each item a channel icon and a coloured status chip", async () => {
+  it("gives each item a channel icon, its label and a coloured status chip", async () => {
     mockApi({
       "GET /activity": () => ({
-        body: view({
-          items: [
-            emailItem,
-            { ...emailItem, status: "queued", at: "2026-11-28T09:20:00Z" },
-            { ...emailItem, status: "bounced", at: "2026-11-28T09:15:00Z" },
-            { ...emailItem, status: "cancelled", at: "2026-11-28T09:10:00Z" },
-            whatsappFailed,
-          ],
-        }),
+        body: listed([
+          { ...emailItem, job_title: "Sent Role" },
+          { ...emailItem, job_title: "Queued Role", status: "queued", at: "2026-11-28T09:20:00Z" },
+          { ...emailItem, job_title: "Bounced Role", status: "bounced", at: "2026-11-28T09:15:00Z" },
+          { ...emailItem, job_title: "Cancelled Role", status: "cancelled", at: "2026-11-28T09:10:00Z" },
+          { ...whatsappFailed, job_title: "Failed Role" },
+        ]),
       }),
     });
     renderPage(<Activity />, "/activity");
 
-    expect(await screen.findByText("Email sent")).toHaveClass("text-ok");
-    expect(screen.getByText("Email queued")).toHaveClass("text-warn");
-    expect(screen.getByText("Bounced")).toHaveClass("text-bad");
-    expect(screen.getByText("Cancelled")).toHaveClass("text-slate");
-    expect(screen.getByText("WhatsApp failed")).toHaveClass("text-bad");
+    expect(await screen.findByText("Email sent")).toBeInTheDocument();
+    expect(statusChipIn(await rowFor("Sent Role"))).toHaveTextContent("Sent");
+    expect(statusChipIn(await rowFor("Sent Role"))).toHaveClass("text-ok");
+    expect(statusChipIn(await rowFor("Queued Role"))).toHaveTextContent("Waiting");
+    expect(statusChipIn(await rowFor("Queued Role"))).toHaveClass("text-warn");
+    expect(statusChipIn(await rowFor("Bounced Role"))).toHaveTextContent("Bounced");
+    expect(statusChipIn(await rowFor("Bounced Role"))).toHaveClass("text-bad");
+    expect(statusChipIn(await rowFor("Cancelled Role"))).toHaveTextContent("Cancelled");
+    expect(statusChipIn(await rowFor("Cancelled Role"))).toHaveClass("text-slate");
+    expect(statusChipIn(await rowFor("Failed Role"))).toHaveTextContent("Failed");
+    expect(statusChipIn(await rowFor("Failed Role"))).toHaveClass("text-bad");
+    expect(screen.getByText("Email queued")).toBeInTheDocument();
+    expect(screen.getByText("WhatsApp failed")).toBeInTheDocument();
 
     const icons = Array.from(document.querySelectorAll("[data-icon]"));
     expect(icons.filter((icon) => icon.getAttribute("data-icon") === "envelope")).toHaveLength(4);
@@ -188,72 +341,89 @@ describe("Activity", () => {
   it("reads WhatsApp messages to employers with where they were invited", async () => {
     mockApi({
       "GET /activity": () => ({
-        body: view({
-          items: [
-            {
-              ...whatsappFailed,
-              kind: "whatsapp_employer",
-              status: "sent",
-              error: null,
-              text: null,
-              to: "+64215550101",
-              invited_in: "the advert",
-            },
-            {
-              ...whatsappFailed,
-              kind: "whatsapp_employer",
-              status: "queued",
-              error: null,
-              text: null,
-              to: "+64225550102",
-              invited_in: "their website",
-              at: "2026-11-28T09:40:00Z",
-            },
-          ],
-        }),
+        body: listed([
+          {
+            ...whatsappFailed,
+            job_title: "Sent Employer Role",
+            kind: "whatsapp_employer",
+            status: "sent",
+            error: null,
+            text: null,
+            to: "+64215550101",
+            invited_in: "the advert",
+          },
+          {
+            ...whatsappFailed,
+            job_title: "Waiting Employer Role",
+            kind: "whatsapp_employer",
+            status: "queued",
+            error: null,
+            text: null,
+            to: "+64225550102",
+            invited_in: "their website",
+            at: "2026-11-28T09:40:00Z",
+          },
+        ]),
       }),
     });
+    const user = userEvent.setup();
     renderPage(<Activity />, "/activity");
 
-    const sent = await screen.findByText("WhatsApp sent to employer");
-    expect(sent).toHaveClass("text-ok");
-    expect(screen.getByText("invited in: the advert")).toBeInTheDocument();
+    expect(await screen.findByText("WhatsApp sent to employer")).toBeInTheDocument();
+    expect(statusChipIn(await rowFor("Sent Employer Role"))).toHaveClass("text-ok");
+    expect(statusChipIn(await rowFor("Waiting Employer Role"))).toHaveClass("text-warn");
+    await openRow(user, "Sent Employer Role");
     expect(screen.getByText("to +64215550101")).toBeInTheDocument();
-    expect(screen.getByText("WhatsApp to employer waiting")).toHaveClass("text-warn");
+    expect(screen.getByText("invited in: the advert")).toBeInTheDocument();
+    await openRow(user, "Waiting Employer Role");
+    expect(screen.getByText("to +64225550102")).toBeInTheDocument();
     expect(screen.getByText("invited in: their website")).toBeInTheDocument();
   });
 
-  it("shows failed WhatsApp updates with the reason", async () => {
+  it("filters change the request and keep the period", async () => {
     mockApi({
-      "GET /activity": () => ({ body: view({ items: [whatsappFailed] }) }),
+      "GET /activity": () => ({
+        body: listed([], {
+          options: {
+            kind: [{ value: "whatsapp", label: "WhatsApp", count: 1 }],
+            status: [{ value: "failed", label: "Failed", count: 1 }],
+          },
+        }),
+      }),
     });
-    renderPage(<Activity />, "/activity");
-
-    expect(await screen.findByText("WhatsApp failed")).toBeInTheDocument();
-    expect(screen.getByText("Twilio rejected the number")).toBeInTheDocument();
-  });
-
-  it("filters change the request", async () => {
-    mockApi({
-      "GET /activity": () => ({ body: view() }),
-    });
-    const requested = () => String(vi.mocked(fetch).mock.calls.at(-1)?.[0]);
     const user = userEvent.setup();
     renderPage(<Activity />, "/activity");
     await screen.findByText("Nothing has happened in this period yet.");
 
-    await user.click(screen.getByRole("button", { name: "WhatsApp" }));
-    expect(screen.getByRole("button", { name: "WhatsApp" })).toHaveAttribute("aria-pressed", "true");
-    expect(await screen.findByText("Nothing has happened in this period yet.")).toBeInTheDocument();
-    expect(requested()).toContain("/activity?range=today&kind=whatsapp");
+    await user.selectOptions(screen.getByLabelText("Type"), "whatsapp");
+    await waitFor(() => expect(lastQuery().get("kind")).toBe("whatsapp"));
+    await user.selectOptions(screen.getByLabelText("Status"), "failed");
+    await waitFor(() => expect(lastQuery().get("status")).toBe("failed"));
+    await user.selectOptions(screen.getByLabelText("Period"), "all");
+    await waitFor(() => expect(lastQuery().get("range")).toBe("all"));
 
-    await user.click(screen.getByRole("button", { name: "Last 7 days" }));
-    expect(requested()).toContain("/activity?range=week&kind=whatsapp");
+    expect(lastQuery().get("kind")).toBe("whatsapp");
+    expect(lastQuery().get("status")).toBe("failed");
+  });
+
+  it("sorts by time from the When column", async () => {
+    mockApi({ "GET /activity": () => ({ body: listed([emailItem]) }) });
+    const user = userEvent.setup();
+    renderPage(<Activity />, "/activity");
+    await screen.findByText("Email sent");
+
+    await user.click(screen.getByRole("button", { name: "When" }));
+
+    await waitFor(() => expect(lastQuery().get("dir")).toBe("asc"));
+    expect(screen.getByRole("columnheader", { name: /When/ })).toHaveAttribute(
+      "aria-sort",
+      "ascending",
+    );
   });
 
   it("links items to their job", async () => {
     mockApi({
-      "GET /activity": () => ({ body: view({ items: [emailItem] }) }),
+      "GET /activity": () => ({ body: listed([emailItem]) }),
     });
     renderPage(<Activity />, "/activity");
 
@@ -300,12 +470,10 @@ describe("Activity", () => {
     // 11:30 UTC on 26 November is 00:30 on 27 November in New Zealand (UTC+13).
     mockApi({
       "GET /activity": () => ({
-        body: view({ items: [{ ...emailItem, at: "2026-11-26T11:30:00Z" }] }),
+        body: listed([{ ...emailItem, at: "2026-11-26T11:30:00Z" }]),
       }),
     });
-    const user = userEvent.setup();
     renderPage(<Activity />, "/activity");
-    await user.click(await screen.findByRole("button", { name: "Last 7 days" }));
 
     const stamp = await screen.findByText(/00:30/);
 
@@ -313,37 +481,36 @@ describe("Activity", () => {
     expect(stamp.textContent).toMatch(/27 Nov/);
   });
 
-  it("shows a failed search run with the sources it tried", async () => {
+  it("shows a failed search run with the sources it tried once the row is open", async () => {
     mockApi({
       "GET /activity": () => ({
-        body: view({
-          items: [
-            {
-              kind: "search",
-              at: "2026-11-28T09:00:00Z",
-              status: "error",
-              application_id: null,
-              application_kind: null,
-              job_title: null,
-              company: null,
-              to: null,
-              subject: null,
-              job_source: null,
-              address_source: null,
-              approved_by: null,
-              follow_up_number: null,
-              text: null,
-              error: "Google Maps quota reached",
-              sources: [{ source: "Trade Me", jobs: 0, status: "not connected", detail: null }],
-              shortlisted: null,
-            },
-          ],
-        }),
+        body: listed([
+          {
+            kind: "search",
+            at: "2026-11-28T09:00:00Z",
+            status: "error",
+            application_id: null,
+            application_kind: null,
+            job_title: null,
+            company: null,
+            to: null,
+            subject: null,
+            job_source: null,
+            address_source: null,
+            approved_by: null,
+            follow_up_number: null,
+            text: null,
+            error: "Google Maps quota reached",
+            sources: [{ source: "Trade Me", jobs: 0, status: "not connected", detail: null }],
+            shortlisted: null,
+          },
+        ]),
       }),
     });
+    const user = userEvent.setup();
     renderPage(<Activity />, "/activity");
 
-    expect(await screen.findByText("Search failed")).toBeInTheDocument();
+    await openRow(user, "Search failed");
     expect(screen.getByText("Trade Me: 0 jobs, not connected")).toBeInTheDocument();
     expect(screen.getByText("Google Maps quota reached")).toBeInTheDocument();
   });
@@ -351,18 +518,18 @@ describe("Activity", () => {
   it("shows the read and drop counts under a search", async () => {
     mockApi({
       "GET /activity": () => ({
-        body: view({
-          items: [
-            searchItem({
-              fetched: 132,
-              dropped: { already_seen: 130, wrong_region: 2 },
-            }),
-          ],
-        }),
+        body: listed([
+          searchItem({
+            fetched: 132,
+            dropped: { already_seen: 130, wrong_region: 2 },
+          }),
+        ]),
       }),
     });
+    const user = userEvent.setup();
     renderPage(<Activity />, "/activity");
 
+    await openRow(user, "Search");
     expect(
       await screen.findByText("Read 132 jobs: 130 already seen, 2 outside your places."),
     ).toBeInTheDocument();
@@ -375,5 +542,14 @@ describe("Activity", () => {
     renderPage(<Activity />, "/activity");
 
     expect(await screen.findByText("Nothing has happened in this period yet.")).toBeInTheDocument();
+  });
+
+  it("says no activity matches when filters leave nothing", async () => {
+    mockApi({
+      "GET /activity": () => ({ body: view() }),
+    });
+    renderPage(<Activity />, "/activity?kind=emails");
+
+    expect(await screen.findByText("No activity matches these filters")).toBeInTheDocument();
   });
 });

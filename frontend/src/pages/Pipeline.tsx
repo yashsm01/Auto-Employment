@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 
 import type { Pipeline as PipelineData } from "../api/pipeline";
 import { describeRun } from "../api/runs";
+import { PageHeader } from "../components/PageHeader";
 import { ErrorNotice, ExampleTag, InfoNotice, SuccessNotice } from "../components/Notice";
 import SearchCheck from "../components/SearchCheck";
 import { usePipeline, useRunSearch } from "../hooks/usePipeline";
@@ -20,24 +21,49 @@ function sourceResult(row: SourceRow): { text: string; className: string } {
 }
 
 function SourcesCard({ rows }: { rows: SourceRow[] }) {
+  const [open, setOpen] = useState(false);
+  const jobs = rows.reduce((sum, row) => sum + row.jobs, 0);
+  const summary = `The last search read ${jobs} ${jobs === 1 ? "job" : "jobs"} from ${rows.length} ${rows.length === 1 ? "source" : "sources"}.`;
   return (
     <section aria-label="Where the last search looked" className="card flex flex-col gap-2">
-      <h2 className="m-0 font-display text-lg font-bold">Where the last search looked</h2>
-      {rows.map((row) => {
-        const result = sourceResult(row);
-        return (
-          <div
-            key={row.source}
-            className="flex flex-wrap justify-between gap-x-4 gap-y-1 border-t border-line pt-2 text-sm"
-          >
-            <span className="font-semibold">{row.source}</span>
-            <span className={result.className}>{result.text}</span>
-          </div>
-        );
-      })}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="m-0 text-sm">{summary}</p>
+        <button
+          type="button"
+          className="btn"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+        >
+          {open ? "Hide where it looked" : "Show where it looked"}
+        </button>
+      </div>
+      {open &&
+        rows.map((row) => {
+          const result = sourceResult(row);
+          return (
+            <div
+              key={row.source}
+              className="flex flex-wrap justify-between gap-x-4 gap-y-1 border-t border-line pt-2 text-sm"
+            >
+              <span className="font-semibold">{row.source}</span>
+              <span className={result.className}>{result.text}</span>
+            </div>
+          );
+        })}
     </section>
   );
 }
+
+const BOARD_SHOWN = 5;
+
+/** Where the "+ N more" link of each board column goes. Columns not listed get no link. */
+const BOARD_MORE_LINKS: Record<string, string> = {
+  shortlisted: "/shortlist",
+  resume_ready: "/resumes",
+  sent: "/outbox",
+  followed_up: "/outbox",
+  replied: "/activity?period=all&kind=replies",
+};
 
 export default function Pipeline() {
   const { data, error, isPending } = usePipeline();
@@ -55,10 +81,34 @@ export default function Pipeline() {
   if (error) return <ErrorNotice message={error.message} />;
 
   const stats = [
-    { label: "Found today", value: data.stats.found_today, note: "new jobs scored" },
-    { label: "Shortlisted", value: data.stats.shortlisted, note: "waiting for your decision" },
-    { label: "Ready to send", value: data.stats.ready_to_send, note: "waiting for your review" },
-    { label: "Replies", value: data.stats.replies_this_week, note: "this week" },
+    {
+      label: "Found today",
+      value: data.stats.found_today,
+      note: "new jobs scored",
+      link: "See jobs",
+      to: "/jobs",
+    },
+    {
+      label: "Shortlisted",
+      value: data.stats.shortlisted,
+      note: "waiting for your decision",
+      link: "Open shortlist",
+      to: "/shortlist",
+    },
+    {
+      label: "Ready to send",
+      value: data.stats.ready_to_send,
+      note: "waiting for your review",
+      link: "Review resumes",
+      to: "/resumes",
+    },
+    {
+      label: "Replies",
+      value: data.stats.replies_this_week,
+      note: "this week",
+      link: "See replies",
+      to: "/activity?period=week&kind=replies",
+    },
   ];
   const hasExamples = data.columns.some((column) => column.cards.some((card) => card.is_example));
   const outcome = run.data ? describeRun(run.data) : {};
@@ -66,8 +116,10 @@ export default function Pipeline() {
 
   return (
     <>
-      <header className="flex flex-wrap items-end justify-between gap-4">
-        <div className="flex flex-col gap-1.5">
+      <PageHeader
+        title="Pipeline"
+        description="Every job matched to your resume, from found to replied."
+        tag={
           <div className="flex flex-wrap items-center gap-2">
             {hasExamples && <ExampleTag />}
             <span className="text-[13px] text-muted">
@@ -76,18 +128,18 @@ export default function Pipeline() {
                 : "No search has run yet"}
             </span>
           </div>
-          <h1 className="m-0 font-display text-[28px] font-extrabold tracking-tight">Pipeline</h1>
-          <p className="m-0 text-muted">Every job matched to your resume, from found to replied.</p>
-        </div>
-        <button
-          type="button"
-          className="btn btn-primary"
-          disabled={run.isPending}
-          onClick={() => setChecking(true)}
-        >
-          {run.isPending ? "Searching…" : "Run search now"}
-        </button>
-      </header>
+        }
+        action={
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={run.isPending}
+            onClick={() => setChecking(true)}
+          >
+            {run.isPending ? "Searching…" : "Run search now"}
+          </button>
+        }
+      />
 
       {checking && (
         <SearchCheck
@@ -117,6 +169,9 @@ export default function Pipeline() {
             <span className="text-[13px] font-medium text-muted">{stat.label}</span>
             <span className="font-display text-3xl font-extrabold">{stat.value}</span>
             <span className="text-xs text-muted">{stat.note}</span>
+            <Link to={stat.to} className="text-sm font-semibold text-brand-dark">
+              {stat.link}
+            </Link>
           </div>
         ))}
       </div>
@@ -136,7 +191,7 @@ export default function Pipeline() {
                 <span>{column.name}</span>
                 <span>{column.count}</span>
               </div>
-              {column.cards.map((card) => (
+              {column.cards.slice(0, BOARD_SHOWN).map((card) => (
                 <article
                   key={card.id}
                   className="flex flex-col gap-1.5 rounded-[10px] border border-line bg-white p-3"
@@ -161,6 +216,14 @@ export default function Pipeline() {
                   <span className="text-[11px] font-semibold text-slate">{card.source}</span>
                 </article>
               ))}
+              {column.count > BOARD_SHOWN && BOARD_MORE_LINKS[column.key] && (
+                <Link
+                  to={BOARD_MORE_LINKS[column.key]}
+                  className="text-sm font-semibold text-brand-dark"
+                >
+                  {`+ ${column.count - BOARD_SHOWN} more`}
+                </Link>
+              )}
             </section>
           ))}
         </div>

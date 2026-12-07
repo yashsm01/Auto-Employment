@@ -139,8 +139,15 @@ The full design will be in `docs/superpowers/specs/2026-12-06-langgraph-agents-d
 5. **Jobs page** (added 2026-12-07): every job Job Finder found, including the ones it turned down and why,
    with filters, pages of 25 and "Shortlist anyway". Each search records what it dropped and why. Design:
    `docs/superpowers/specs/2026-12-07-jobs-list-design.md`. **Built 2026-12-07.**
-6. **Make every page clear and easy to use** (added 2026-12-07). **Next.** The pages are Profile (CV and
-   search settings), Pipeline, Shortlist, Settings, Agents and Activity, plus the Jobs page.
+6. **Make every page clear and easy to use** (added 2026-12-07). **Built 2026-12-07.** The pages are
+   Profile (CV and search settings), Pipeline, Shortlist, Settings, Agents and Activity, plus the Jobs page
+   and Nearby employers. Design: `docs/superpowers/specs/2026-12-07-easier-pages-design.md`.
+   - The menu stays still while the page scrolls, and its links are grouped.
+   - Every list (Jobs, Shortlist, Nearby employers, Activity) uses one shared table: a search box, a filter
+     bar with one dropdown per column, filters in use shown as chips, sorting and pages of 25. The server
+     filters and pages each list.
+   - Nearby employers splits saved employers and a new Google Maps search into two tabs. Each saved
+     employer remembers the search that found it.
    - It gets its own design, with mockups and a checklist per page, before it is built.
    - Pause and Run now on the Agents page still come in part 5.
 7. Agents part 3: Job Finder and Prep on the new runner, with their AI loops. Plan written 2026-12-07. It
@@ -150,6 +157,18 @@ The full design will be in `docs/superpowers/specs/2026-12-06-langgraph-agents-d
 
 ## Change log
 
+- 2026-12-07: **easier pages built** (item 6). Nothing in the workflow changed. Rules made exact while
+  building:
+  - A list's Source column uses the same words as its Source filter (for example "Company site"), with the
+    job board's name ("Greenhouse") in small text under it.
+  - Activity's Status filter lists every status found in the data, including a search that is still
+    running.
+  - Each saved employer keeps the first search that found it; employers saved before show "Not recorded".
+- 2026-12-07: item 6 now also covers **Nearby employers**, a **menu that stays still**, and **one shared
+  list table with a filter bar and pages** (filter style B, a bar above the table, which you picked on the
+  mockup). Why: you said the Nearby employers page mixes saved employers with search results, has no
+  search, filters or pages, and needs a lot of scrolling; that the menu scrolls away on every page; and
+  that every list needs pages and filters by column. Nothing in the workflow changed.
 - 2026-12-07: **places, the search check and the Jobs page built** (items 4 and 5). Nothing in the workflow
   changed. Two rules were made exact while building:
   - A job you "Shortlist anyway" stays shortlisted when you later change your places.

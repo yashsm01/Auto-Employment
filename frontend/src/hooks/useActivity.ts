@@ -1,12 +1,14 @@
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 
-import { getActivity, type ActivityKind, type ActivityRange } from "../api/activity";
+import { getActivity, type ActivityQuery } from "../api/activity";
 
 const REFRESH_MS = 60_000;
 
-export const useActivity = (range: ActivityRange, kind: ActivityKind) =>
+// Keeps the previous page on screen while the next one loads; the list refreshes every minute.
+export const useActivity = (query: ActivityQuery = {}) =>
   useQuery({
-    queryKey: ["activity", range, kind],
-    queryFn: () => getActivity(range, kind),
+    queryKey: ["activity", query],
+    queryFn: () => getActivity(query),
+    placeholderData: keepPreviousData,
     refetchInterval: REFRESH_MS,
   });

@@ -84,6 +84,7 @@ function withProfile(initial: ProfileView, extra = {}) {
     "GET /deep-search": deepSearch,
     "GET /profile/places": () => ({ body: PLACES }),
     "GET /profile/resumes": () => ({ body: [] }),
+    "GET /auto-mode": () => ({ body: { business_types: [], business_types_suggested: [] } }),
     "PUT /profile": (body) => {
       current = { ...current, ...(body as Partial<ProfileView>) };
       return { body: current };
@@ -95,15 +96,20 @@ function withProfile(initial: ProfileView, extra = {}) {
 const savedBody = (calls: Call[]) =>
   calls.find((call) => call.method === "PUT")?.body as Partial<ProfileView>;
 
+const openTab = (user: ReturnType<typeof userEvent.setup>, name: string) =>
+  user.click(screen.getByRole("tab", { name }));
+
 describe("Profile", () => {
   it("shows what was read from the resume", async () => {
     withProfile(profile());
+    const user = userEvent.setup();
     renderPage(<Profile />);
 
     expect(await screen.findByText("resume.pdf")).toBeInTheDocument();
     expect(screen.getByText("Python Developer")).toBeInTheDocument();
     expect(screen.getByText("Python · 2 yrs")).toBeInTheDocument();
     expect(screen.getByText("SQL")).toBeInTheDocument();
+    await openTab(user, "Search");
     expect(screen.getByLabelText("Work rights")).toHaveValue("open_visa");
   });
 
@@ -160,6 +166,7 @@ describe("Profile", () => {
 
     await user.click(screen.getByRole("button", { name: "Remove SQL" }));
     await user.type(screen.getByLabelText("Add a skill"), "Docker{Enter}");
+    await openTab(user, "Search");
     await user.type(screen.getByLabelText("Add a search"), "API developer Wellington{Enter}");
     await user.click(await screen.findByRole("checkbox", { name: "Wellington" }));
     await user.selectOptions(screen.getByLabelText("Work rights"), "resident");
@@ -182,6 +189,7 @@ describe("Profile", () => {
     renderPage(<Profile />);
     await screen.findByText("resume.pdf");
 
+    await openTab(user, "Search");
     await user.clear(screen.getByLabelText("Lowest salary (NZ$ a year)"));
     await user.selectOptions(screen.getByLabelText("Work rights"), "");
     await user.click(screen.getByRole("button", { name: "Save" }));
@@ -198,6 +206,7 @@ describe("Profile", () => {
     const user = userEvent.setup();
     renderPage(<Profile />);
     await screen.findByText("Old Co");
+    await openTab(user, "Search");
 
     await user.click(screen.getByRole("button", { name: "Remove Old Co" }));
     await user.selectOptions(screen.getByLabelText("Platform"), "greenhouse");
@@ -217,6 +226,7 @@ describe("Profile", () => {
     const user = userEvent.setup();
     renderPage(<Profile />);
     await screen.findByText("resume.pdf");
+    await openTab(user, "Search");
 
     await user.type(screen.getByLabelText("Board name"), "../admin");
     await user.type(screen.getByLabelText("Company name"), "Example Co");
@@ -236,6 +246,7 @@ describe("Profile", () => {
     renderPage(<Profile />);
     await screen.findByText("resume.pdf");
 
+    await user.type(screen.getByLabelText("Add a skill"), "Docker{Enter}");
     await user.click(screen.getByRole("button", { name: "Save and run search" }));
 
     expect(await screen.findByText(/4 new jobs, 2 shortlisted/)).toBeInTheDocument();
@@ -245,7 +256,10 @@ describe("Profile", () => {
 
   it("shows which services are connected", async () => {
     withProfile(profile());
+    const user = userEvent.setup();
     renderPage(<Profile />);
+    await screen.findByText("resume.pdf");
+    await openTab(user, "Connections");
 
     const section = (await screen.findByRole("heading", { name: "Connections" })).closest("section")!;
 
@@ -259,6 +273,7 @@ describe("Profile", () => {
     renderPage(<Profile />);
     await screen.findByText("resume.pdf");
 
+    await openTab(user, "Search");
     await user.type(await screen.findByLabelText("Type a place"), " Timaru {Enter}");
 
     expect(screen.getByRole("checkbox", { name: "Timaru" })).toBeChecked();
@@ -274,8 +289,10 @@ describe("Profile", () => {
     renderPage(<Profile />);
     await screen.findByText("resume.pdf");
 
+    await openTab(user, "Search");
     await user.type(await screen.findByLabelText("Type a place"), "Timaru{Enter}");
     await user.click(screen.getByRole("button", { name: "Remove Timaru" }));
+    await user.type(screen.getByLabelText("Add a search"), "Driver{Enter}");
     await user.click(screen.getByRole("button", { name: "Save" }));
 
     await screen.findByText("Profile saved.");
@@ -288,9 +305,11 @@ describe("Profile", () => {
     renderPage(<Profile />);
     await screen.findByText("resume.pdf");
 
+    await openTab(user, "Search");
     await user.type(await screen.findByLabelText("Type a place"), "auckland{Enter}");
 
     expect(within(screen.getByRole("list", { name: "Your places" })).getAllByRole("listitem")).toHaveLength(1);
+    await user.type(screen.getByLabelText("Add a search"), "Driver{Enter}");
     await user.click(screen.getByRole("button", { name: "Save" }));
     await screen.findByText("Profile saved.");
     expect(savedBody(calls).regions).toEqual(["Auckland"]);
@@ -301,6 +320,7 @@ describe("Profile", () => {
     const user = userEvent.setup();
     renderPage(<Profile />);
     await screen.findByText("resume.pdf");
+    await openTab(user, "Search");
     const everywhere = await screen.findByRole("radio", { name: "All of New Zealand" });
     expect(everywhere).not.toBeChecked();
 
@@ -318,6 +338,7 @@ describe("Profile", () => {
     const user = userEvent.setup();
     renderPage(<Profile />);
     await screen.findByText("resume.pdf");
+    await openTab(user, "Search");
     expect(await screen.findByRole("radio", { name: "All of New Zealand" })).toBeChecked();
     expect(screen.queryByRole("checkbox", { name: "Wellington" })).not.toBeInTheDocument();
 
@@ -334,6 +355,7 @@ describe("Profile", () => {
     renderPage(<Profile />);
     await screen.findByText("resume.pdf");
 
+    await openTab(user, "Search");
     await user.click(await screen.findByRole("checkbox", { name: "Auckland" }));
 
     expect(
@@ -345,8 +367,10 @@ describe("Profile", () => {
 
   it("old saved places show in the picker", async () => {
     withProfile(profile({ regions: ["Christchurch", "Wellington"] }));
+    const user = userEvent.setup();
     renderPage(<Profile />);
     await screen.findByText("resume.pdf");
+    await openTab(user, "Search");
 
     const chips = within(await screen.findByRole("list", { name: "Your places" }));
     expect(chips.getByText("Christchurch")).toBeInTheDocument();
@@ -359,6 +383,7 @@ describe("Profile", () => {
     renderPage(<Profile />);
     await screen.findByText("resume.pdf");
 
+    await openTab(user, "Your details");
     expect(screen.getByLabelText("Full name")).toHaveValue("Sample Person");
     await user.clear(screen.getByLabelText("Full name"));
     await user.type(screen.getByLabelText("Full name"), "Sam Person");
@@ -380,6 +405,7 @@ describe("Profile", () => {
     await screen.findByText("resume.pdf");
 
     await user.click(screen.getByRole("button", { name: "Remove SQL" }));
+    await openTab(user, "Search");
     await user.type(screen.getByLabelText("Board name"), "exampleco");
     await act(async () => {
       await client.invalidateQueries({ queryKey: ["profile"] });
@@ -429,6 +455,7 @@ describe("Profile", () => {
       "GET /deep-search": deepSearch,
       "GET /profile/places": () => ({ body: PLACES }),
       "GET /profile/resumes": () => ({ body: [] }),
+      "GET /auto-mode": () => ({ body: { business_types: [], business_types_suggested: [] } }),
       "PUT /profile": () => ({ status: 500, body: { detail: "Database down" } }),
     });
     const user = userEvent.setup();
@@ -452,6 +479,7 @@ describe("Profile", () => {
     renderPage(<Profile />);
     await screen.findByText("resume.pdf");
 
+    await user.type(screen.getByLabelText("Add a skill"), "Docker{Enter}");
     await user.click(screen.getByRole("button", { name: "Save" }));
 
     expect(await screen.findByText("Closed 1 job outside your areas.")).toBeInTheDocument();
@@ -467,6 +495,7 @@ describe("Profile", () => {
     renderPage(<Profile />);
     await screen.findByText("resume.pdf");
 
+    await user.type(screen.getByLabelText("Add a skill"), "Docker{Enter}");
     await user.click(screen.getByRole("button", { name: "Save" }));
 
     expect(await screen.findByText("Closed 3 jobs outside your areas.")).toBeInTheDocument();
@@ -482,6 +511,7 @@ describe("Profile", () => {
     renderPage(<Profile />);
     await screen.findByText("resume.pdf");
 
+    await user.type(screen.getByLabelText("Add a skill"), "Docker{Enter}");
     await user.click(screen.getByRole("button", { name: "Save" }));
 
     expect(
@@ -526,6 +556,7 @@ describe("Profile", () => {
     renderPage(<Profile />);
     await screen.findByText("resume.pdf");
 
+    await user.type(screen.getByLabelText("Add a job title"), "Unsaved Title{Enter}");
     const other = (await screen.findByText("old.pdf")).closest("li")!;
     await user.click(within(other).getByRole("button", { name: "Use this CV: old.pdf" }));
     await waitFor(() => expect(calls.some((call) => call.method === "PUT")).toBe(true));
@@ -539,8 +570,191 @@ describe("Profile", () => {
     });
 
     expect(await screen.findByRole("status")).toHaveTextContent("Now using old.pdf");
-    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+    // The new CV's form loads with no change, so the Save bar is gone.
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
     const form = screen.getByRole("heading", { name: "What was read" }).closest("section")!;
     expect(await within(form).findByText("Office Administrator")).toBeInTheDocument();
+  });
+
+  it("shows the CV tab first and keeps edits when switching tabs", async () => {
+    withProfile(profile());
+    const user = userEvent.setup();
+    renderPage(<Profile />);
+    await screen.findByText("resume.pdf");
+
+    expect(screen.getByRole("tab", { name: "Your CV" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.queryByRole("heading", { name: "Search settings" })).toBeNull();
+    await user.type(screen.getByLabelText("Add a skill"), "Docker{Enter}");
+    await openTab(user, "Search");
+    expect(screen.getByRole("heading", { name: "Search settings" })).toBeInTheDocument();
+    await openTab(user, "Your CV");
+
+    expect(screen.getByText("Docker")).toBeInTheDocument();
+  });
+
+  it("shows the Save bar only after a change", async () => {
+    withProfile(profile());
+    const user = userEvent.setup();
+    renderPage(<Profile />);
+    await screen.findByText("resume.pdf");
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+
+    await user.type(screen.getByLabelText("Add a skill"), "Docker{Enter}");
+
+    expect(screen.getByText("You have unsaved changes")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+  });
+
+  it("shows the Save bar after an upload until you save", async () => {
+    withProfile(profile(), {
+      "POST /profile/resume": () => ({ body: profile({ filename: "new.pdf" }) }),
+    });
+    const user = userEvent.setup();
+    renderPage(<Profile />);
+    await screen.findByText("resume.pdf");
+
+    await user.upload(
+      screen.getByLabelText("Upload resume"),
+      new File(["%PDF-"], "new.pdf", { type: "application/pdf" }),
+    );
+
+    expect(await screen.findByText("Check what was read, then save.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByText("Profile saved.");
+    expect(screen.queryByText("Check what was read, then save.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  });
+
+  it("does not refetch the CV list or business types when a save reloads the form", async () => {
+    const calls = withProfile(profile(), {
+      "GET /profile/resumes": () => ({ body: [newCv, oldCv] }),
+    });
+    const user = userEvent.setup();
+    renderPage(<Profile />);
+    await screen.findByText("old.pdf");
+    await openTab(user, "Search");
+    await screen.findByText("Google Maps business types: none saved yet");
+    const gets = (path: string) =>
+      calls.filter((call) => call.method === "GET" && call.path === path).length;
+    const listed = gets("/profile/resumes");
+    const types = gets("/auto-mode");
+
+    await user.type(screen.getByLabelText("Add a search"), "Driver{Enter}");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByText("Profile saved.");
+
+    expect(gets("/profile/resumes")).toBe(listed);
+    expect(gets("/auto-mode")).toBe(types);
+  });
+
+  it("drops a skill typed but not added when the CV is switched", async () => {
+    withProfile(profile(), {
+      "GET /profile/resumes": () => ({ body: [newCv, oldCv] }),
+      "PUT /profile/resumes/old-id/current": () => ({
+        body: profile({ filename: "old.pdf", titles: ["Office Administrator"], skills: [] }),
+      }),
+    });
+    const user = userEvent.setup();
+    renderPage(<Profile />);
+    await screen.findByText("resume.pdf");
+
+    await user.type(screen.getByLabelText("Add a skill"), "Docker");
+    const other = (await screen.findByText("old.pdf")).closest("li")!;
+    await user.click(within(other).getByRole("button", { name: "Use this CV: old.pdf" }));
+    expect(await screen.findByRole("status")).toHaveTextContent("Now using old.pdf");
+
+    await user.type(screen.getByLabelText("Add a skill"), "{Enter}");
+    expect(screen.queryByText("Docker")).toBeNull();
+  });
+
+  it("drops a word to avoid typed but not added when the CV is switched", async () => {
+    withProfile(profile(), {
+      "GET /profile/resumes": () => ({ body: [newCv, oldCv] }),
+      "PUT /profile/resumes/old-id/current": () => ({
+        body: profile({ filename: "old.pdf", titles: ["Office Administrator"], avoid_keywords: [] }),
+      }),
+    });
+    const user = userEvent.setup();
+    renderPage(<Profile />);
+    await screen.findByText("resume.pdf");
+
+    await openTab(user, "Search");
+    await user.type(screen.getByLabelText("Add a word to avoid"), "Gardening");
+    await openTab(user, "Your CV");
+    const other = (await screen.findByText("old.pdf")).closest("li")!;
+    await user.click(within(other).getByRole("button", { name: "Use this CV: old.pdf" }));
+    expect(await screen.findByRole("status")).toHaveTextContent("Now using old.pdf");
+
+    await openTab(user, "Search");
+    await user.type(screen.getByLabelText("Add a word to avoid"), "{Enter}");
+    expect(screen.queryByText("Gardening")).toBeNull();
+  });
+
+  it("clears the upload prompt when the CV is switched", async () => {
+    withProfile(profile(), {
+      "POST /profile/resume": () => ({ body: profile({ filename: "new.pdf" }) }),
+      "GET /profile/resumes": () => ({ body: [newCv, oldCv] }),
+      "PUT /profile/resumes/old-id/current": () => ({
+        body: profile({ filename: "old.pdf", titles: ["Office Administrator"] }),
+      }),
+    });
+    const user = userEvent.setup();
+    renderPage(<Profile />);
+    await screen.findByText("resume.pdf");
+
+    await user.upload(
+      screen.getByLabelText("Upload resume"),
+      new File(["%PDF-"], "new.pdf", { type: "application/pdf" }),
+    );
+    expect(await screen.findByText("Check what was read, then save.")).toBeInTheDocument();
+
+    const other = (await screen.findByText("old.pdf")).closest("li")!;
+    await user.click(within(other).getByRole("button", { name: "Use this CV: old.pdf" }));
+    expect(await screen.findByRole("status")).toHaveTextContent("Now using old.pdf");
+    expect(screen.queryByText("Check what was read, then save.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  });
+
+  it("opens the tab named in the address", async () => {
+    withProfile(profile());
+    renderPage(<Profile />, "/profile?tab=search");
+    await screen.findByText("resume.pdf");
+
+    expect(screen.getByRole("tab", { name: "Search" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("heading", { name: "Search settings" })).toBeInTheDocument();
+    expect(
+      await screen.findByText("Google Maps business types: none saved yet"),
+    ).toBeInTheDocument();
+  });
+
+  it("lists the Google Maps business types with a link to Settings", async () => {
+    withProfile(profile(), {
+      "GET /auto-mode": () => ({
+        body: { business_types: ["plumbing", "IT services"], business_types_suggested: ["cafe"] },
+      }),
+    });
+    const user = userEvent.setup();
+    renderPage(<Profile />);
+    await screen.findByText("resume.pdf");
+    await openTab(user, "Search");
+
+    expect(
+      await screen.findByText("Google Maps business types: plumbing, IT services"),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Change" })).toHaveAttribute("href", "/settings");
+  });
+
+  it("shows the suggested business types when none are saved", async () => {
+    withProfile(profile(), {
+      "GET /auto-mode": () => ({
+        body: { business_types: [], business_types_suggested: ["cafe"] },
+      }),
+    });
+    const user = userEvent.setup();
+    renderPage(<Profile />);
+    await screen.findByText("resume.pdf");
+    await openTab(user, "Search");
+
+    expect(await screen.findByText("Google Maps business types: cafe")).toBeInTheDocument();
   });
 });

@@ -25,7 +25,7 @@ is meant to be used (https://www.langchain.com/langgraph). The community LangGra
 | Research: LangGraph 1.x best practice | Done 2026-12-06, see the research report below |
 | Design document | Done 2026-12-06 |
 | Implementation plan | Parts 1 and 2 done 2026-12-06. Part 3 (Job Finder and Prep) written 2026-12-07, waiting for your review. Parts 4–5 are each planned after the part before is built |
-| Build | Part 1 and "Choose which CV the app uses" (below) committed in `8a5b513`. Part 2, the Agents page, committed in `e20b48f`. Places, the search check and the Jobs page (added 2026-12-07, see below) built 2026-12-07, not committed yet. Next: making every page clear and easy to use. Then part 3, Job Finder and Prep |
+| Build | Part 1 and "Choose which CV the app uses" (below) committed in `8a5b513`. Part 2, the Agents page, committed in `e20b48f`. Places, the search check and the Jobs page (added 2026-12-07, see below) built 2026-12-07 and committed in `51d4761`. Making every page clear and easy to use built 2026-12-07, not committed yet (see below). Next: part 3, Job Finder and Prep |
 
 ## Added 2026-12-07, before part 3: places, the search check, the Jobs page and easier pages
 
@@ -56,9 +56,11 @@ is meant to be used (https://www.langchain.com/langgraph). The community LangGra
 |------|--------|
 | Design: places and the search check | Approved 2026-12-07 |
 | Design: the Jobs page | Approved 2026-12-07 |
-| Design: easier pages | Next. It also picks up the small Jobs page and search-check points listed below |
+| Design: easier pages | Approved 2026-12-07: `docs/superpowers/specs/2026-12-07-easier-pages-design.md` |
+| Plan: easier pages | Done 2026-12-07: `docs/superpowers/plans/2026-12-07-easier-pages.md` (9 tasks) |
+| Build: easier pages | Done 2026-12-07, not committed yet. All 9 tasks built with a review after each, then one review of the whole change and one round of fixes. Tests: backend 1315 passed (plus the 10 known date-dependent failures), frontend 342 passed |
 | Plan | Done 2026-12-07: `docs/superpowers/plans/2026-12-07-places-search-check-and-jobs-page.md` (9 tasks). Part 3's plan updated to use your ticked places for its Google Maps searches |
-| Build | Done 2026-12-07, not committed. All 9 tasks built with a review after each, then one review of the whole change and one round of fixes. Tests: backend 1269 passed (plus the 10 known date-dependent failures), frontend 255 passed |
+| Build | Done 2026-12-07, committed in `51d4761`. All 9 tasks built with a review after each, then one review of the whole change and one round of fixes. Tests: backend 1269 passed (plus the 10 known date-dependent failures), frontend 255 passed |
 | One-time clean-up | Done 2026-12-07 on the real database: nothing to close (see "Checked after the build") |
 
 **What was built:**
@@ -94,6 +96,75 @@ is meant to be used (https://www.langchain.com/langgraph). The community LangGra
 shown twice on a row just shortlisted, and a hand-typed score above 100 staying in the box; in the search
 check, a plain message and a visible limit of 20 search words (today more than 20 shows the server's
 wording).
+
+## Built: easier pages (item 6 of the main plan)
+
+Design: `docs/superpowers/specs/2026-12-07-easier-pages-design.md` (approved 2026-12-07).
+Plan: `docs/superpowers/plans/2026-12-07-easier-pages.md` (9 tasks), built 2026-12-07, not committed yet.
+
+**Why.** You said:
+- Nearby employers mixes saved employers with search results, cannot be filtered by the search that
+  found them, needs a lot of scrolling, and has no search box, filters or pages.
+- The menu scrolls away with the page on every page.
+- Jobs and every other list need pages and filters by column, and should look finished.
+
+**Decided (2026-12-07):**
+- **Filter style B:** a search box and one dropdown per column above the table, the filters in use shown
+  as chips you can remove, sorting by column heading, pages of 25 (picked on the mockup).
+- **The server filters and pages every list,** the way the Jobs page does. Saved employers stay where
+  they are stored; no database change.
+- **Proposed, for you to check in the design:** a menu that stays still and is grouped (a Menu button on
+  a phone); Nearby employers in two tabs (saved, and a new Google Maps search); each saved employer
+  remembers the first search that found it; Shortlist and Activity become tables whose rows open to
+  show the detail.
+
+**Found (2026-12-07):** 216 saved employers, none recording which search found it. From the address,
+146 resolve to a town, 65 only to a region, and 5 to neither. Activity has 165 events and the Outbox 12
+rows.
+
+**What was built:**
+- **The menu stays still** while the page scrolls, with its links grouped (Today, Find jobs, Apply, You). On
+  a phone it is a top bar with a Menu button.
+- **One shared table for every list** (Nearby employers, Jobs, Shortlist, Activity): a search box, one
+  dropdown per column with counts, the filters in use as chips, sorting by column heading, and pages of 25.
+  The server filters, counts and pages each list. Filters live in the page address, so a link or the back
+  button keeps them.
+- **Nearby employers** has two tabs: Saved employers (filters for Place, Found by, Website, Contact and
+  Emailed; a row opens to show its contacts) and Search Google Maps. Saving records the search that found
+  the employer.
+- **Jobs** and **Shortlist** use the table. The Source column now uses the same words as its filter.
+  Shortlist works out skill coverage only for the 25 jobs on screen, and the menu badge shows the whole
+  shortlist.
+- **Activity** uses the table, opens on the last 7 days, and keeps an opened row open through the minute
+  refresh.
+- **Profile** is in tabs (Your CV, Search, Your details, Deep search, Connections). A Save bar stays at the
+  bottom of the window while something changed, and after an upload until you save. Search words show
+  "12 of 20", and a 21st is refused with a message. A blank saved place no longer shows as an empty chip.
+- **Pipeline** boxes link to their pages, "Where the last search looked" folds into one line, and each
+  board column shows 5 cards then "+ N more". **Settings** says why Save is greyed out. **Agents** folds
+  the steps of agents that are not running.
+
+**Decided while building (change any you disagree with):**
+- The Source column shows the filter's word (for example "Company site") with the job board ("Greenhouse")
+  in small text under it, on Jobs and Shortlist.
+- Activity's Status filter lists every status in the data, including a search that is still running.
+- Activity opens on the last 7 days; asked without a period, the server still answers for today.
+- "Clear filters" also resets the sort. The Saved employers tab count follows the filters in use.
+- An old link with a filter value no longer listed shows it as written, for example "town:Nowhere (0)". A
+  search longer than 100 characters in a link is cut to its first 100.
+- Kept from today: the Jobs status "Skipped by you", the contacts button "Get contact details", and
+  "216 match" as on the mockup you picked.
+- Score boxes take whole numbers from 0 to 100; From above To shows the same message,
+  "Use a score from 0 to 100".
+- Agents says "1 step" for a single step.
+
+**Left for later (small):**
+- Sorting Nearby employers by place puts "Unknown" among the places A–Z instead of last.
+- The tabs on Nearby employers and Profile cannot be moved between with the arrow keys.
+- On a very long "All" period, Activity's number boxes can count more than the table, which reads at most
+  1000 rows of each kind.
+- Very fast typing in a search box can, rarely, lose a keystroke.
+- On Agents, a step list you opened stays open after the next run.
 
 ## Built: choose which CV the app uses (before part 2)
 
@@ -190,10 +261,12 @@ and losing its edits.
 ## Waiting on you
 
 **For the work added on 2026-12-07 and agents part 3:**
-1. Commit the places, search check and Jobs page work (built 2026-12-07, not committed). The backend
-   on port 8000 needs a restart (from the venv) to pick up the new routes.
-2. Look over "Decided while building" above and change anything you disagree with.
-3. Review the part 3 plan (`docs/superpowers/plans/2026-12-07-agents-part-3-job-finder-prep.md`). It
+1. Restart the backend on port 8000 (from the venv). The Jobs, Shortlist, Nearby employers and Activity
+   lists changed shape, so the new pages need the new backend. Then open those pages and check the
+   filters and pages.
+2. Commit the easier-pages work (nothing is committed yet).
+3. Look over the two "Decided while building" lists above and change anything you disagree with.
+4. Review the part 3 plan (`docs/superpowers/plans/2026-12-07-agents-part-3-job-finder-prep.md`). It
    starts after the easier-pages work. Its Google Maps place rule is already updated.
 
 Done (2026-12-07): migrations `0013_agents.sql` and `0014_current_cv.sql` are on the database

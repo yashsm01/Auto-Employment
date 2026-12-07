@@ -13,6 +13,7 @@ import {
   testWhatsApp,
   unlinkWhatsApp,
 } from "../api/settings";
+import { PageHeader } from "../components/PageHeader";
 import ChipEditor from "../components/ChipEditor";
 import { ErrorNotice, InfoNotice, SuccessNotice } from "../components/Notice";
 
@@ -82,8 +83,10 @@ function AutoModeForm({ value }: { value: AutoModeView }) {
   const score = Number.parseInt(minScore, 10);
   const dailyLimit = Number.parseInt(limit, 10);
   const perDay = Number.parseInt(perDayText, 10);
-  const valid =
-    score >= 0 && score <= 100 && dailyLimit >= 0 && dailyLimit <= 20 && perDay >= 1 && perDay <= 10;
+  const scoreOk = score >= 0 && score <= 100;
+  const limitOk = dailyLimit >= 0 && dailyLimit <= 20;
+  const perDayOk = perDay >= 1 && perDay <= 10;
+  const valid = scoreOk && limitOk && perDayOk;
 
   const addBusinessType = (text: string) => {
     if (text.length > MAX_BUSINESS_TYPE_LENGTH) {
@@ -136,8 +139,15 @@ function AutoModeForm({ value }: { value: AutoModeView }) {
             min={0}
             max={100}
             value={minScore}
+            aria-invalid={!scoreOk}
+            aria-describedby={scoreOk ? undefined : "auto-min-score-message"}
             onChange={(event) => setMinScore(event.target.value)}
           />
+          {!scoreOk && (
+            <p id="auto-min-score-message" className="m-0 text-[13px] text-bad">
+              Use a score from 0 to 100.
+            </p>
+          )}
         </div>
         <div className="flex flex-col gap-1.5">
           <label className="label" htmlFor="auto-daily-limit">
@@ -150,8 +160,15 @@ function AutoModeForm({ value }: { value: AutoModeView }) {
             min={0}
             max={20}
             value={limit}
+            aria-invalid={!limitOk}
+            aria-describedby={limitOk ? undefined : "auto-daily-limit-message"}
             onChange={(event) => setLimit(event.target.value)}
           />
+          {!limitOk && (
+            <p id="auto-daily-limit-message" className="m-0 text-[13px] text-bad">
+              Use a number from 0 to 20.
+            </p>
+          )}
         </div>
       </div>
       <p className="m-0 text-sm">
@@ -191,8 +208,15 @@ function AutoModeForm({ value }: { value: AutoModeView }) {
             min={1}
             max={10}
             value={perDayText}
+            aria-invalid={!perDayOk}
+            aria-describedby={perDayOk ? undefined : "auto-prospects-per-day-message"}
             onChange={(event) => setPerDayText(event.target.value)}
           />
+          {!perDayOk && (
+            <p id="auto-prospects-per-day-message" className="m-0 text-[13px] text-bad">
+              Use a number from 1 to 10.
+            </p>
+          )}
         </div>
         <div className="flex flex-col gap-2">
           <span className="label">Business types</span>
@@ -404,15 +428,10 @@ export default function Settings() {
 
   return (
     <>
-      <header className="flex flex-col gap-1.5">
-        <h1 className="m-0 font-display text-[28px] font-extrabold tracking-tight">
-          Settings
-        </h1>
-        <p className="m-0 max-w-3xl text-muted">
-          Auto mode, AI phone calls and WhatsApp. Calls and WhatsApp updates are
-          switched on in backend/.env.
-        </p>
-      </header>
+      <PageHeader
+        title="Settings"
+        description="Auto mode, AI phone calls and WhatsApp. Calls and WhatsApp updates are switched on in backend/.env."
+      />
 
       <div
         role="tablist"

@@ -225,11 +225,81 @@ describe("Pipeline", () => {
     expect(within(column).getByText("Employer website via Google Maps")).toBeInTheDocument();
   });
 
-  it("lists every place the last search looked", async () => {
+  it("links each number box to its page", async () => {
+    mockApi({ "GET /pipeline": () => ({ body: pipeline() }) });
+    renderPage(<Pipeline />);
+
+    await screen.findByText("Found today");
+
+    expect(screen.getByRole("link", { name: "See jobs" })).toHaveAttribute("href", "/jobs");
+    expect(screen.getByRole("link", { name: "Open shortlist" })).toHaveAttribute("href", "/shortlist");
+    expect(screen.getByRole("link", { name: "Review resumes" })).toHaveAttribute("href", "/resumes");
+    expect(screen.getByRole("link", { name: "See replies" })).toHaveAttribute(
+      "href",
+      "/activity?period=week&kind=replies",
+    );
+  });
+
+  it("folds where the last search looked into one line", async () => {
+    const user = userEvent.setup();
     mockApi({ "GET /pipeline": () => ({ body: pipeline() }) });
     renderPage(<Pipeline />);
 
     const list = await screen.findByRole("region", { name: "Where the last search looked" });
+
+    expect(
+      within(list).getByText("The last search read 3 jobs from 4 sources."),
+    ).toBeInTheDocument();
+    expect(within(list).queryByText("Google Maps")).toBeNull();
+    const toggle = within(list).getByRole("button", { name: "Show where it looked" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+
+    await user.click(toggle);
+
+    expect(within(list).getByRole("button", { name: "Hide where it looked" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(within(list).getByText("Google Maps")).toBeInTheDocument();
+  });
+
+  it("uses singular words for one job from one source", async () => {
+    mockApi({
+      "GET /pipeline": () => ({
+        body: {
+          ...pipeline(),
+          last_sources: [{ source: "Trade Me", jobs: 1, status: "ok", detail: null }],
+        },
+      }),
+    });
+    renderPage(<Pipeline />);
+
+    const list = await screen.findByRole("region", { name: "Where the last search looked" });
+
+    expect(within(list).getByText("The last search read 1 job from 1 source.")).toBeInTheDocument();
+  });
+
+  it("shows five cards per column and links the rest", async () => {
+    mockApi({ "GET /pipeline": () => ({ body: pipeline(false, 8) }) });
+    renderPage(<Pipeline />);
+
+    const column = await screen.findByRole("region", { name: "Shortlisted" });
+
+    expect(within(column).getByText("Python Developer 5")).toBeInTheDocument();
+    expect(within(column).queryByText("Python Developer 6")).toBeNull();
+    expect(within(column).getByRole("link", { name: "+ 3 more" })).toHaveAttribute(
+      "href",
+      "/shortlist",
+    );
+  });
+
+  it("lists every place the last search looked", async () => {
+    const user = userEvent.setup();
+    mockApi({ "GET /pipeline": () => ({ body: pipeline() }) });
+    renderPage(<Pipeline />);
+
+    const list = await screen.findByRole("region", { name: "Where the last search looked" });
+    await user.click(within(list).getByRole("button", { name: "Show where it looked" }));
     const row = (name: string) => within(list).getByText(name).parentElement!;
 
     expect(row("Google Maps")).toHaveTextContent("Found 12 employers to check");

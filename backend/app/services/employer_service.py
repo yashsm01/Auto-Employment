@@ -1,7 +1,8 @@
 """Finds employers on Google Maps and keeps the list whose websites each search checks."""
 
-from collections.abc import Sequence
-from datetime import date, datetime
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
 from typing import Any, Protocol
 from urllib.parse import quote
 from uuid import UUID
@@ -9,7 +10,7 @@ from uuid import UUID
 import psycopg
 
 from app.core.errors import Conflict, NotFound, ProviderError
-from app.core.nz_places import search_place
+from app.core.nz_places import locate, search_place
 from app.core.urls import safe_url
 from app.providers.company.places import PlaceMatch
 from app.providers.company.website_reader import is_allowed_url
@@ -17,6 +18,9 @@ from app.providers.jobs.employer_sites import SiteEmployer
 from app.repositories import companies_repo, employers_repo, outreach_repo
 from app.schemas.contacts import EmployerContacts
 from app.schemas.employer import (
+    AddedBy,
+    ContactState,
+    EmployerQuery,
     NearbyEmployer,
     NearbyResults,
     SavedEmployer,
@@ -25,9 +29,24 @@ from app.schemas.employer import (
 )
 from app.schemas.resume import ResumeProfile, SearchPreferences
 from app.services import contact_service
+from app.services.list_paging import Facet, filter_and_count, page_of
 
 MAPS_LABEL = "Google Maps"
 MAX_DISCOVERY_TERMS = 3
+NOT_RECORDED = "not_recorded"
+CONTACT_LABELS = {
+    "email": "Email found",
+    "phone_only": "Phone only",
+    "none_found": "None found",
+    "not_looked_up": "Not looked up",
+}
+EMAILED_LABELS = {
+    "no": "Not emailed",
+    "emailed": "Emailed",
+    "replied": "Replied",
+    "do_not_contact": "Do not contact",
+}
+WEBSITE_LABELS = {"yes": "Has a website", "no": "No website"}
 
 
 class PlaceSearch(Protocol):
@@ -79,17 +98,19 @@ def search_nearby(
     daily_limit: int,
 ) -> NearbyResults:
     # A failed Maps call rolls back this transaction, so it does not use up the limit.
+    query = f"{business.strip()} in {town.strip()}"
     with conn.transaction():
         left = _use_search(conn, profile_id, today, daily_limit)
         if left is None:
             raise Conflict("The daily Google Maps search limit is reached. Try again tomorrow.")
-        found = places.search(f"{business.strip()} in {town.strip()}")
+        found = places.search(query)
         data = employers_repo.load_data(conn, profile_id)
 
     saved_ids = [entry["company_id"] for entry in _saved_entries(data)]
     companies = employers_repo.companies_by_id(conn, saved_ids)
     saved_places = {row["google_place_id"] for row in companies.values()}
     return NearbyResults(
+        query=query,
         results=[
             NearbyEmployer(
                 place_id=place.place_id,
@@ -112,7 +133,13 @@ def search_nearby(
     )
 
 
-def _store(conn: psycopg.Connection, profile_id: UUID, body: SaveEmployer) -> UUID:
+def _store(
+    conn: psycopg.Connection,
+    profile_id: UUID,
+    body: SaveEmployer,
+    added_by: AddedBy,
+    found_by: str | None,
+) -> UUID:
     clean = body.model_copy(update={"website": safe_url(body.website)})
     company_id = employers_repo.upsert_company(conn, clean)
     for field, value in (
@@ -129,7 +156,15 @@ def _store(conn: psycopg.Connection, profile_id: UUID, body: SaveEmployer) -> UU
     data = employers_repo.load_data(conn, profile_id, lock=True)
     entries = _saved_entries(data)
     if str(company_id) not in {entry["company_id"] for entry in entries}:
-        entries.append({"company_id": str(company_id), "last_checked": None})
+        entries.append(
+            {
+                "company_id": str(company_id),
+                "last_checked": None,
+                "found_by": found_by,
+                "added_by": added_by,
+                "saved_at": datetime.now(UTC).isoformat(),
+            }
+        )
     hidden = [place for place in data.get("hidden_places") or [] if place != clean.place_id]
     employers_repo.update_data(
         conn, profile_id, {"saved_employers": entries, "hidden_places": hidden}
@@ -149,55 +184,230 @@ def _outreach(conn: psycopg.Connection, profile_id: UUID) -> dict[str, tuple[str
     return status
 
 
+@dataclass(frozen=True)
+class EmployerPlace:
+    label: str  # the town, else the region, else "Unknown"
+    region: str | None
+    town: str | None
+
+
+def employer_place(address: str | None) -> EmployerPlace:
+    found = locate(address or "")
+    if len(found.towns) == 1:
+        town = next(iter(found.towns))
+        region = next(iter(found.regions)) if len(found.regions) == 1 else None
+        return EmployerPlace(label=town, region=region, town=town)
+    if len(found.regions) == 1:
+        region = next(iter(found.regions))
+        return EmployerPlace(label=region, region=region, town=None)
+    return EmployerPlace(label="Unknown", region=None, town=None)
+
+
+def contact_state(contacts: EmployerContacts) -> ContactState:
+    if contacts.emails or contacts.hiring_emails:
+        return "email"
+    if contacts.phone:
+        return "phone_only"
+    if contacts.checked_at:
+        return "none_found"
+    return "not_looked_up"
+
+
 def _to_saved(
     row: dict[str, Any],
-    last_checked: str | None,
+    entry: dict[str, Any],
     contacts: EmployerContacts,
     outreach: tuple[str, datetime] | None = None,
 ) -> SavedEmployer:
     status, outreach_at = outreach or (None, None)
+    last_checked = entry.get("last_checked")
+    saved_at = entry.get("saved_at")
     return SavedEmployer(
         contacts=contacts,
+        contact_state=contact_state(contacts),
         outreach_status=status,
         outreach_at=outreach_at,
         id=row["id"],
         name=row["name"],
         address=row["address"],
+        place=employer_place(row["address"]).label,
         phone=row["phone"],
         website=safe_url(row["website"]),
         map_url=_map_url(row["name"], row["address"]),
         last_checked=datetime.fromisoformat(last_checked) if last_checked else None,
+        found_by=entry.get("found_by"),
+        added_by=entry.get("added_by"),
+        saved_at=datetime.fromisoformat(saved_at) if saved_at else None,
     )
 
 
-def list_saved(conn: psycopg.Connection, profile_id: UUID) -> SavedEmployers:
+@dataclass(frozen=True)
+class _ListRow:
+    saved: SavedEmployer
+    place: EmployerPlace
+
+
+def list_saved(
+    conn: psycopg.Connection, profile_id: UUID, query: EmployerQuery, searches_left: int
+) -> SavedEmployers:
     entries = _saved_entries(employers_repo.load_data(conn, profile_id))
     rows = employers_repo.companies_by_id(conn, [entry["company_id"] for entry in entries])
+    entries = [entry for entry in entries if entry["company_id"] in rows]
+    contacts = contact_service.view_many(conn, [UUID(entry["company_id"]) for entry in entries])
     outreach = _outreach(conn, profile_id)
-    return SavedEmployers(
-        items=[
-            _to_saved(
+    listed = [
+        _ListRow(
+            saved=_to_saved(
                 rows[entry["company_id"]],
-                entry.get("last_checked"),
-                contact_service.view(conn, UUID(entry["company_id"])),
+                entry,
+                contacts[entry["company_id"]],
                 outreach.get(entry["company_id"]),
-            )
-            for entry in entries
-            if entry["company_id"] in rows
-        ]
+            ),
+            place=employer_place(rows[entry["company_id"]]["address"]),
+        )
+        for entry in entries
+    ]
+    kept, options = filter_and_count(
+        listed, _facets(listed, query), lambda row: _matches(row.saved, query.q)
     )
+    ordered = _sorted(kept, query)
+    return SavedEmployers(
+        items=[row.saved for row in page_of(ordered, query.page, query.page_size)],
+        total=len(ordered),
+        page=query.page,
+        page_size=query.page_size,
+        options=options,
+        searches_left=searches_left,
+    )
+
+
+def _matches(saved: SavedEmployer, q: str | None) -> bool:
+    needle = (q or "").strip().casefold()
+    return needle in saved.name.casefold() or needle in (saved.address or "").casefold()
+
+
+def _facets(listed: list[_ListRow], query: EmployerQuery) -> list[Facet[_ListRow]]:
+    found_by = _sorted_text(row.saved.found_by for row in listed if row.saved.found_by)
+    return [
+        Facet(
+            name="place",
+            chosen=query.place,
+            values=lambda row: _place_values(row.place),
+            label=_place_label,
+            order=_place_order(row.place for row in listed),
+        ),
+        Facet(
+            name="found_by",
+            chosen=query.found_by,
+            values=lambda row: [row.saved.found_by or NOT_RECORDED],
+            label=lambda value: "Not recorded" if value == NOT_RECORDED else value,
+            order=[*found_by, NOT_RECORDED],
+        ),
+        Facet(
+            name="website",
+            chosen=query.website,
+            values=lambda row: ["yes" if row.saved.website else "no"],
+            label=_labels(WEBSITE_LABELS),
+            order=list(WEBSITE_LABELS),
+        ),
+        Facet(
+            name="contact",
+            chosen=query.contact,
+            values=lambda row: [row.saved.contact_state],
+            label=_labels(CONTACT_LABELS),
+            order=list(CONTACT_LABELS),
+        ),
+        Facet(
+            name="emailed",
+            chosen=query.emailed,
+            values=lambda row: [_emailed(row.saved)],
+            label=_labels(EMAILED_LABELS),
+            order=list(EMAILED_LABELS),
+        ),
+    ]
+
+
+def _labels(labels: dict[str, str]) -> Callable[[str], str]:
+    return lambda value: labels.get(value, value)
+
+
+def _sorted_text(values: Iterable[str]) -> list[str]:
+    return sorted(set(values), key=str.casefold)
+
+
+def _place_values(place: EmployerPlace) -> list[str]:
+    values = []
+    if place.region:
+        values.append(f"region:{place.region}")
+    if place.town:
+        values.append(f"town:{place.town}")
+    return values or ["unknown"]
+
+
+def _place_label(value: str) -> str:
+    if value == "unknown":
+        return "Unknown"
+    kind, _, name = value.partition(":")
+    if kind == "region":
+        return f"All of {name}"
+    if kind == "town":
+        return name
+    return value
+
+
+def _place_order(places: Iterable[EmployerPlace]) -> list[str]:
+    """Each region A-Z, then its towns A-Z; towns with no region after them; Unknown last."""
+    places = list(places)
+    pairs = {(place.region, place.town) for place in places if place.town}
+    order: list[str] = []
+    for region in _sorted_text(place.region for place in places if place.region):
+        order.append(f"region:{region}")
+        order += [f"town:{town}" for town in _sorted_text(t for r, t in pairs if r == region)]
+    order += [f"town:{town}" for town in _sorted_text(t for r, t in pairs if r is None)]
+    return [*order, "unknown"]
+
+
+def _emailed(saved: SavedEmployer) -> str:
+    if saved.outreach_status is None:
+        return "no"
+    return "do_not_contact" if saved.outreach_status == "blocked" else saved.outreach_status
+
+
+def _sorted(rows: list[_ListRow], query: EmployerQuery) -> list[_ListRow]:
+    descending = query.dir == "desc" or (
+        query.dir is None and query.sort in ("checked", "saved")
+    )
+    if query.sort == "checked":
+        return _dated_last(rows, lambda row: row.saved.last_checked, descending)
+    if query.sort == "saved":
+        return _dated_last(rows, lambda row: row.saved.saved_at, descending)
+    if query.sort == "place":
+        return sorted(
+            rows,
+            key=lambda row: (row.place.label.casefold(), row.saved.name.casefold()),
+            reverse=descending,
+        )
+    return sorted(rows, key=lambda row: row.saved.name.casefold(), reverse=descending)
+
+
+def _dated_last(
+    rows: list[_ListRow], when: Callable[[_ListRow], datetime | None], descending: bool
+) -> list[_ListRow]:
+    """Rows with a date in order of it, then the rows without one, whatever the direction."""
+    dated = [row for row in rows if when(row) is not None]
+    undated = [row for row in rows if when(row) is None]
+    dated.sort(key=lambda row: when(row), reverse=descending)
+    return dated + undated
 
 
 def save(conn: psycopg.Connection, profile_id: UUID, body: SaveEmployer) -> SavedEmployer:
     with conn.transaction():
-        company_id = _store(conn, profile_id, body)
+        company_id = _store(conn, profile_id, body, "you", body.found_by)
         entries = _saved_entries(employers_repo.load_data(conn, profile_id))
         row = employers_repo.companies_by_id(conn, [str(company_id)])[str(company_id)]
     entry = next(e for e in entries if e["company_id"] == str(company_id))
     outreach = _outreach(conn, profile_id).get(str(company_id))
-    return _to_saved(
-        row, entry.get("last_checked"), contact_service.view(conn, company_id), outreach
-    )
+    return _to_saved(row, entry, contact_service.view(conn, company_id), outreach)
 
 
 def require_access(conn: psycopg.Connection, profile_id: UUID, company_id: UUID) -> None:
@@ -339,6 +549,8 @@ def discover(
                             lat=place.lat,
                             lng=place.lng,
                         ),
+                        "daily search",
+                        query,
                     )
                     found += 1
     except ProviderError as error:
