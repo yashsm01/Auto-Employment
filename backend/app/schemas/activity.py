@@ -31,6 +31,8 @@ class ActivityItem(BaseModel):
     error: str | None = None
     sources: list[SearchSource] = Field(default_factory=list)
     shortlisted: int | None = None
+    fetched: int | None = None
+    dropped: dict[str, int] = Field(default_factory=dict)
 
 
 class ActivitySummary(BaseModel):

@@ -2,9 +2,11 @@
 
 import logging
 import secrets
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
+from typing import Any
 from uuid import UUID
 
 import psycopg
@@ -13,9 +15,19 @@ from app.chains.resume_profile_chain import OfflineResumeChain, ResumeChain
 from app.core.config import Settings
 from app.core.documents import extract_contact_details, extract_resume_text, file_suffix
 from app.core.errors import BadRequest, NotFound, ProviderError
+from app.core.nz_places import fold_place, read_pick
+from app.core.nz_region_data import REGIONS, RegionData
 from app.repositories import applications_repo, events_repo, profiles_repo
 from app.schemas.job import JobDraft
-from app.schemas.resume import ProfileUpdate, ProfileView, ResumeChoice, ResumeProfile
+from app.schemas.resume import (
+    PlaceAlias,
+    PlaceRegion,
+    ProfileUpdate,
+    ProfileView,
+    ResumeChoice,
+    ResumeProfile,
+    SearchSettingsUpdate,
+)
 from app.services import lead_service
 
 logger = logging.getLogger(__name__)
@@ -108,27 +120,62 @@ def _area_key(regions: list[str]) -> list[str]:
     return sorted(region.casefold() for region in regions)
 
 
+_OUTSIDE_NOTES = {"outside_nz": "Outside New Zealand", "outside_places": "Outside your places"}
+
+
+def _find_outside(
+    conn: psycopg.Connection, profile_id: UUID, regions: list[str]
+) -> list[tuple[dict[str, Any], str]]:
+    """Open applications that fail the place check, with the reason. [] means all of NZ."""
+    outside = []
+    for row in applications_repo.open_with_places(conn, profile_id):
+        problem = lead_service.place_problem(
+            row["location"], row["region"], row["title"], row["source"], regions
+        )
+        if problem is not None:
+            outside.append((row, problem))
+    return outside
+
+
+def _close_outside(conn: psycopg.Connection, outside: list[tuple[dict[str, Any], str]]) -> None:
+    if not outside:
+        return
+    applications_repo.close_many(conn, [row["id"] for row, _ in outside])
+    for row, problem in outside:
+        events_repo.add(
+            conn, "note", application_id=row["id"], payload={"text": _OUTSIDE_NOTES[problem]}
+        )
+
+
 def _close_outside_areas(
     conn: psycopg.Connection, profile_id: UUID, before: list[str], regions: list[str]
 ) -> int:
     if not regions or _area_key(before) == _area_key(regions):
         return 0
-
-    outside = [
-        row["id"]
-        for row in applications_repo.open_with_places(conn, profile_id)
-        if not lead_service.in_regions(
-            row["location"], row["region"], row["title"], row["source"], regions
-        )
-    ]
-    if not outside:
-        return 0
-    applications_repo.close_many(conn, outside)
-    for application_id in outside:
-        events_repo.add(
-            conn, "note", application_id=application_id, payload={"text": "Outside your areas"}
-        )
+    outside = _find_outside(conn, profile_id, regions)
+    _close_outside(conn, outside)
     return len(outside)
+
+
+def close_outside_places(
+    conn: psycopg.Connection, profile_id: UUID, apply: bool
+) -> list[dict[str, Any]]:
+    """Open jobs outside New Zealand or the saved places. With apply, close them with notes."""
+    outside = _find_outside(conn, profile_id, profiles_repo.saved_regions(conn, profile_id))
+    if apply:
+        with conn.transaction():
+            _close_outside(conn, outside)
+    return [
+        {
+            "id": row["id"],
+            "title": row["title"],
+            "company": row["company"],
+            "location": row["location"],
+            "source": row["source"],
+            "note": _OUTSIDE_NOTES[problem],
+        }
+        for row, problem in outside
+    ]
 
 
 def _reopen_by_score(
@@ -176,23 +223,87 @@ def _reopen_by_score(
     return len(reopen)
 
 
-def update(
-    conn: psycopg.Connection, profile_id: UUID, body: ProfileUpdate, now: datetime | None = None
+def _save_and_react(
+    conn: psycopg.Connection,
+    profile_id: UUID,
+    save: Callable[[], None],
+    regions: list[str],
+    threshold: int,
+    now: datetime | None,
 ) -> ProfileChanges:
-    """Save the profile, then close jobs outside the areas and reopen jobs the new score admits."""
+    """Save, then close jobs outside the areas and reopen jobs the new score admits."""
     with conn.transaction():
         before_regions = profiles_repo.saved_regions(conn, profile_id)
         before_threshold = profiles_repo.saved_threshold(conn, profile_id)
-        profiles_repo.update_profile(conn, profile_id, body)
-        closed = _close_outside_areas(conn, profile_id, before_regions, body.regions)
+        save()
+        closed = _close_outside_areas(conn, profile_id, before_regions, regions)
         reopened = _reopen_by_score(
-            conn,
-            profile_id,
-            before_threshold,
-            body.shortlist_threshold,
-            now or datetime.now(UTC),
+            conn, profile_id, before_threshold, threshold, now or datetime.now(UTC)
         )
     return ProfileChanges(closed_outside_areas=closed, reopened=reopened)
+
+
+def update(
+    conn: psycopg.Connection, profile_id: UUID, body: ProfileUpdate, now: datetime | None = None
+) -> ProfileChanges:
+    return _save_and_react(
+        conn,
+        profile_id,
+        lambda: profiles_repo.update_profile(conn, profile_id, body),
+        body.regions,
+        body.shortlist_threshold,
+        now,
+    )
+
+
+def update_search(
+    conn: psycopg.Connection,
+    profile_id: UUID,
+    body: SearchSettingsUpdate,
+    now: datetime | None = None,
+) -> ProfileChanges:
+    return _save_and_react(
+        conn,
+        profile_id,
+        lambda: profiles_repo.update_search_settings(conn, profile_id, body),
+        body.regions,
+        body.shortlist_threshold,
+        now,
+    )
+
+
+def _hint(region: RegionData) -> str:
+    """The first three towns, or the region's other names when it has no towns."""
+    names = [town.name for town in region.towns] or list(region.also)
+    if not names:
+        return ""
+    return f"{', '.join(names[:3])}…"
+
+
+def _aliases(region: RegionData) -> list[PlaceAlias]:
+    """The region's and its towns' other names, each read the way the matcher reads it."""
+    names = [*region.also, *(name for town in region.towns for name in town.also)]
+    aliases: dict[str, PlaceAlias] = {}
+    for name in names:
+        pick = read_pick(name)
+        if pick.region != region.name or fold_place(name) in aliases:
+            continue
+        town = pick.town if pick.kind == "town" else None
+        aliases[fold_place(name)] = PlaceAlias(name=name, town=town)
+    return list(aliases.values())
+
+
+def place_regions() -> list[PlaceRegion]:
+    return [
+        PlaceRegion(
+            name=region.name,
+            island=region.island,
+            towns=[town.name for town in region.towns],
+            hint=_hint(region),
+            aliases=_aliases(region),
+        )
+        for region in REGIONS
+    ]
 
 
 def list_resumes(conn: psycopg.Connection, profile_id: UUID) -> list[ResumeChoice]:

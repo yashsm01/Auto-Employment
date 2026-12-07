@@ -5,6 +5,7 @@ import Activity from "./pages/Activity";
 import Agents from "./pages/Agents";
 import Employers from "./pages/Employers";
 import JobDetail from "./pages/JobDetail";
+import Jobs from "./pages/Jobs";
 import Pipeline from "./pages/Pipeline";
 import Outbox from "./pages/Outbox";
 import Profile from "./pages/Profile";
@@ -21,6 +22,7 @@ export default function App() {
         <Route index element={<Pipeline />} />
         <Route path="shortlist" element={<Shortlist />} />
         <Route path="builder" element={<ResumeBuilder />} />
+        <Route path="jobs" element={<Jobs />} />
         <Route path="jobs/:id" element={<JobDetail />} />
         <Route path="jobs/:id/resume" element={<TailoredResume />} />
         <Route path="resumes" element={<ResumeReview />} />

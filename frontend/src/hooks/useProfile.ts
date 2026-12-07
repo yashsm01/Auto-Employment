@@ -2,14 +2,19 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
   chooseResume,
+  getPlaceRegions,
   getProfile,
   getResumes,
   saveProfile,
+  saveSearchSettings,
   uploadResume,
   type ProfileView,
 } from "../api/profile";
 
 export const useProfile = () => useQuery({ queryKey: ["profile"], queryFn: getProfile });
+
+export const usePlaceRegions = () =>
+  useQuery({ queryKey: ["place-regions"], queryFn: getPlaceRegions, staleTime: Infinity });
 
 export const useResumes = () => useQuery({ queryKey: ["resumes"], queryFn: getResumes });
 
@@ -18,6 +23,19 @@ export function useSaveProfile() {
   return useMutation({
     mutationFn: saveProfile,
     onSuccess: (saved: ProfileView) => client.setQueryData(["profile"], saved),
+  });
+}
+
+export function useSaveSearchSettings() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: saveSearchSettings,
+    onSuccess: () =>
+      Promise.all(
+        ["profile", "search-plan", "pipeline", "shortlist", "jobs"].map((key) =>
+          client.invalidateQueries({ queryKey: [key] }),
+        ),
+      ),
   });
 }
 

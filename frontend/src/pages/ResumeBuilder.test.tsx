@@ -159,7 +159,7 @@ describe("ResumeBuilder", () => {
     expect(screen.queryByRole("button", { name: /ATS software reads/ })).toBeNull();
   });
 
-  it("the menu has Resume builder after Shortlist", async () => {
+  it("the menu has Resume builder after Jobs, which follows Shortlist", async () => {
     withCv(view());
     renderPage(<App />, "/builder");
 
@@ -170,7 +170,8 @@ describe("ResumeBuilder", () => {
     const shortlist = labels.findIndex((label) => label.startsWith("Shortlist"));
     const builder = labels.findIndex((label) => label.startsWith("Resume builder"));
     expect(shortlist).toBeGreaterThanOrEqual(0);
-    expect(builder).toBe(shortlist + 1);
+    expect(labels[shortlist + 1]).toBe("Jobs");
+    expect(builder).toBe(shortlist + 2);
     expect(within(nav).getByRole("link", { name: "Resume builder" })).toHaveAttribute(
       "href",
       "/builder",

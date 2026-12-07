@@ -49,6 +49,34 @@ class BoardEntry(BaseModel):
     company: str = Field(min_length=1, max_length=120)
 
 
+class SearchSettingsUpdate(BaseModel):
+    """The settings a search uses. Saving them leaves the CV as it is."""
+
+    search_queries: list[str] = Field(max_length=20)
+    regions: list[str]
+    work_rights: WorkRights | None
+    salary_min: int | None = Field(ge=0)
+    avoid_keywords: list[str]
+    shortlist_threshold: int = Field(ge=0, le=100)
+
+
+class PlaceAlias(BaseModel):
+    """Another name the map knows a place by, and the picker town it means (None: the region)."""
+
+    name: str
+    town: str | None
+
+
+class PlaceRegion(BaseModel):
+    """One region in the place picker. Towns are the names the user can tick."""
+
+    name: str
+    island: Literal["North", "South"]
+    towns: list[str]
+    hint: str
+    aliases: list[PlaceAlias]
+
+
 class ProfileUpdate(BaseModel):
     titles: list[str]
     skills: list[SkillEntry]

@@ -7,4 +7,5 @@ from app.services import lead_service
 
 def run(state: LeadState, config: RunnableConfig) -> LeadState:
     deps = get_deps(config)
-    return {"clean_jobs": lead_service.clean(deps.conn, state["fetched"], state["prefs"], deps.now)}
+    result = lead_service.clean(deps.conn, state["fetched"], state["prefs"], deps.now)
+    return {"clean_jobs": result.jobs, "dropped": result.dropped}

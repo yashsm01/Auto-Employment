@@ -22,4 +22,23 @@ describe("Layout", () => {
     // Wait for the shortlist count so the nav's queries settle inside the test.
     await screen.findByText("1");
   });
+
+  it("puts Jobs right after Shortlist and links to /jobs", async () => {
+    mockApi({
+      "GET /shortlist": () => ({ body: { items: [{ id: "a1" }] } }),
+      "GET /resume-review": () => ({ body: { items: [] } }),
+      "GET /outbox": () => ({
+        body: { to_send: [], failed: [], drafts: [], waiting: [], queued: [] },
+      }),
+    });
+    renderPage(<Layout />);
+    const nav = screen.getByRole("navigation", { name: "Main" });
+    const links = within(nav).getAllByRole("link");
+    const shortlist = links.findIndex((link) => link.getAttribute("href") === "/shortlist");
+
+    expect(links[shortlist + 1]).toHaveAttribute("href", "/jobs");
+    expect(links[shortlist + 1].textContent).toBe("Jobs");
+    // Wait for the shortlist count so the nav's queries settle inside the test.
+    await screen.findByText("1");
+  });
 });

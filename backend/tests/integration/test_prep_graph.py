@@ -6,7 +6,9 @@ from psycopg.types.json import Jsonb
 from app.chains.manager import PrepChains
 from app.chains.prep_chains import ExploreChain, ExtractChain, PlanChain, WriteChain
 from app.core.errors import ProviderError
+from app.core.nz_places import origin_town
 from app.graphs.prep.deps import PrepDeps
+from app.graphs.prep.nodes import load_job
 from app.graphs.runner import run_graph
 from app.providers.company.places import PlaceMatch
 from app.providers.search.tavily import SearchHit
@@ -395,3 +397,16 @@ def test_the_places_cap_counts_every_lookup_in_a_run(conn):
     assert _run(conn, pack_id, app_id, deps).status == "ok"
 
     assert len(places.calls) == 1
+
+
+def test_prep_starts_from_the_first_ticked_town(conn):
+    pack_id, app_id, _ = _setup(conn)
+    regions = ["Remote NZ", "Christchurch"]
+    conn.execute("update profiles set regions = %s where id = %s", (regions, PROFILE_ID))
+    conn.commit()
+    deps, _ = _deps(conn, plan=PlanResult())
+    state = {"application_id": app_id, "pack_id": pack_id}
+
+    result = load_job.run(state, {"configurable": {"deps": deps}})
+
+    assert result["origin"] == origin_town(regions) == "Christchurch"

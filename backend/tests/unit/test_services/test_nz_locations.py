@@ -1,6 +1,6 @@
 import pytest
 
-from app.services.lead_service import build_queries, drop_unwanted, keywords_for
+from app.services.lead_service import build_queries, drop_unwanted
 from tests.factories import NOW, make_job, make_prefs, make_resume
 
 
@@ -89,8 +89,7 @@ def test_many_towns_do_not_crowd_out_job_titles():
 
     queries = build_queries(make_resume(titles=titles, skills=[]), prefs, limit=10)
 
-    assert len(queries) == 10
-    assert {keywords_for(query, towns) for query in queries} == set(titles)
+    assert queries == titles
 
 
 @pytest.mark.parametrize("source", ["gmail_alert", "serpapi", "ats"])

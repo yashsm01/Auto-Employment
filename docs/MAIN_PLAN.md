@@ -24,13 +24,17 @@ you run and watch every step live. The safety rules stay as fixed code checks.
         ▼
   1 · JOB FINDER (7am)
       ✓ read your CV and search preferences
-      ✓ build searches from your job titles, skills and regions
+        (a search you start yourself shows them first, to search or change)
+      ✓ build searches from your job titles and skills
+      ▌ keep only jobs in New Zealand and in your places
+        (a region covers its towns: Timaru counts as Canterbury)
       ✓ get jobs from Trade Me, employer websites and Gmail alerts
         (never SEEK, LinkedIn or Indeed)
-      ✓ remove duplicates and jobs that don't fit (wrong region, too old)
+      ✓ remove duplicates and jobs that don't fit (too old, low pay, a title you avoid)
       ✓ AI scores each job against your CV
       ✓ jobs above your score go on the shortlist
-      ◆ AI LOOP: fewer than 3 shortlisted → AI suggests new searches (at most 2 extra rounds)
+      ◆ AI LOOP: fewer than 3 shortlisted → AI suggests new searches (at most 2 extra rounds):
+        kinds of employer to look up on Google Maps, and job phrases for Trade Me
       ✓ look up the employers · tell you "N new jobs shortlisted"
       ✓ Google Maps employers for enquiries (if that switch is on)
         │  status: shortlisted
@@ -126,12 +130,47 @@ The full design will be in `docs/superpowers/specs/2026-12-06-langgraph-agents-d
    has a "Use this CV" button, and the whole app uses the chosen CV. Design:
    `docs/superpowers/specs/2026-12-06-choose-cv-design.md`. **Built 2026-12-06.**
 3. Agents part 2: the Agents page, read-only. **Built 2026-12-06.**
-4. Agents part 3: Job Finder and Prep on the new runner, with their AI loops. **Next.**
-5. Agents part 4: Outreach and Follow-up as agents, with the contact-pages loop.
-6. Agents part 5: the manager graph, Pause and Run now, and the switch-over of the scheduler.
+4. **Places and the search check** (added 2026-12-07). **Built 2026-12-07.**
+   - A place picker built on New Zealand's 16 regions and their towns, and matching that knows which town is
+     in which region.
+   - "Remote" means remote in New Zealand.
+   - "Run search now" first shows what the search will use, and lets you change and save it.
+   - Design: `docs/superpowers/specs/2026-12-07-search-check-and-places-design.md`.
+5. **Jobs page** (added 2026-12-07): every job Job Finder found, including the ones it turned down and why,
+   with filters, pages of 25 and "Shortlist anyway". Each search records what it dropped and why. Design:
+   `docs/superpowers/specs/2026-12-07-jobs-list-design.md`. **Built 2026-12-07.**
+6. **Make every page clear and easy to use** (added 2026-12-07). **Next.** The pages are Profile (CV and
+   search settings), Pipeline, Shortlist, Settings, Agents and Activity, plus the Jobs page.
+   - It gets its own design, with mockups and a checklist per page, before it is built.
+   - Pause and Run now on the Agents page still come in part 5.
+7. Agents part 3: Job Finder and Prep on the new runner, with their AI loops. Plan written 2026-12-07. It
+   is updated so that its Google Maps searches use your chosen places, as in item 4.
+8. Agents part 4: Outreach and Follow-up as agents, with the contact-pages loop.
+9. Agents part 5: the manager graph, Pause and Run now, and the switch-over of the scheduler.
 
 ## Change log
 
+- 2026-12-07: **places, the search check and the Jobs page built** (items 4 and 5). Nothing in the workflow
+  changed. Two rules were made exact while building:
+  - A job you "Shortlist anyway" stays shortlisted when you later change your places.
+  - A bare "Remote" job from Gmail alerts or a company board counts as outside New Zealand.
+
+  No job needed the one-time clean-up: none of the old jobs outside New Zealand was still open.
+- 2026-12-07: added **places and the search check** before the Jobs page, and **a pass to make every page
+  clear and easy to use** after it. Why:
+  - You asked for a search to ask first or use the saved settings, for proper region selection, and for
+    the pages to be easier to use.
+  - Places only matched exact words, so Timaru did not count as Canterbury.
+  - "Remote NZ" let in remote jobs from anywhere. 113 of the 185 stored jobs are outside New Zealand.
+
+  Searches keep using the places you tick, so Google Maps limits are not used up faster.
+- 2026-12-07: added the **Jobs page** before agents part 3. Why: you want to be sure Job Finder finds
+  every option. The app keeps 185 jobs but shows only the 13 still in play, and nothing says what a
+  search dropped. Nothing in the agents plan changed; part 3 keeps the new `dropped` counts.
+- 2026-12-07: Job Finder's extra searches run on Google Maps (kinds of employer, then their websites)
+  and Trade Me (job phrases). Why: Gmail alerts and employer websites are read in full once per run, so
+  new search words cannot change them, and Trade Me is not connected yet. Google Maps searches stay
+  within the daily Maps limit.
 - 2026-12-06: Agents part 2 built: the Agents page, read-only. Only Resume shows its steps until parts
   3–4. A run left "running" past its time limit shows as failed ("Abandoned"). Pause and Run now stay
   in part 5. Nothing in this plan changed.

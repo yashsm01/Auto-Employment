@@ -2,7 +2,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
-import type { ProfileView } from "../api/profile";
+import type { PlaceRegion, ProfileView } from "../api/profile";
 import { mockApi, renderPage, type Call } from "../test/utils";
 import Profile from "./Profile";
 
@@ -34,6 +34,30 @@ function profile(overrides: Partial<ProfileView> = {}): ProfileView {
   };
 }
 
+const PLACES: PlaceRegion[] = [
+  {
+    name: "Auckland",
+    island: "North",
+    towns: [],
+    hint: "Auckland CBD, North Shore, Albany…",
+    aliases: [],
+  },
+  {
+    name: "Wellington",
+    island: "North",
+    towns: ["Wellington City", "Lower Hutt", "Upper Hutt", "Porirua", "Kāpiti Coast", "Wairarapa"],
+    hint: "Wellington City, Lower Hutt, Upper Hutt…",
+    aliases: [],
+  },
+  {
+    name: "Canterbury",
+    island: "South",
+    towns: ["Christchurch", "Rolleston", "Lincoln", "Rangiora", "Kaiapoi", "Ashburton", "Timaru", "Kaikōura", "Waimate"],
+    hint: "Christchurch, Rolleston, Lincoln…",
+    aliases: [],
+  },
+];
+
 const deepSearch = () => ({
   body: { enabled: false, monthly_limit: 30, used_this_month: 0, available: true },
 });
@@ -58,6 +82,7 @@ function withProfile(initial: ProfileView, extra = {}) {
   return mockApi({
     "GET /profile": () => ({ body: current }),
     "GET /deep-search": deepSearch,
+    "GET /profile/places": () => ({ body: PLACES }),
     "GET /profile/resumes": () => ({ body: [] }),
     "PUT /profile": (body) => {
       current = { ...current, ...(body as Partial<ProfileView>) };
@@ -136,7 +161,7 @@ describe("Profile", () => {
     await user.click(screen.getByRole("button", { name: "Remove SQL" }));
     await user.type(screen.getByLabelText("Add a skill"), "Docker{Enter}");
     await user.type(screen.getByLabelText("Add a search"), "API developer Wellington{Enter}");
-    await user.click(screen.getByLabelText("Wellington"));
+    await user.click(await screen.findByRole("checkbox", { name: "Wellington" }));
     await user.selectOptions(screen.getByLabelText("Work rights"), "resident");
     await user.clear(screen.getByLabelText("Lowest salary (NZ$ a year)"));
     await user.type(screen.getByLabelText("Lowest salary (NZ$ a year)"), "80000");
@@ -234,42 +259,41 @@ describe("Profile", () => {
     renderPage(<Profile />);
     await screen.findByText("resume.pdf");
 
-    await user.type(screen.getByLabelText("Add a town or region"), " Timaru {Enter}");
+    await user.type(await screen.findByLabelText("Type a place"), " Timaru {Enter}");
 
     expect(screen.getByRole("checkbox", { name: "Timaru" })).toBeChecked();
-    expect(screen.getByLabelText("Add a town or region")).toHaveValue("");
+    expect(screen.getByLabelText("Type a place")).toHaveValue("");
     await user.click(screen.getByRole("button", { name: "Save" }));
     await screen.findByText("Profile saved.");
     expect(savedBody(calls).regions).toEqual(["Auckland", "Timaru"]);
   });
 
-  it("keeps an added town visible after unticking it", async () => {
+  it("removes a place from the chips", async () => {
     const calls = withProfile(profile());
     const user = userEvent.setup();
     renderPage(<Profile />);
     await screen.findByText("resume.pdf");
 
-    await user.type(screen.getByLabelText("Add a town or region"), "Timaru{Enter}");
-    await user.click(screen.getByRole("checkbox", { name: "Timaru" }));
-
-    expect(screen.getByRole("checkbox", { name: "Timaru" })).not.toBeChecked();
+    await user.type(await screen.findByLabelText("Type a place"), "Timaru{Enter}");
+    await user.click(screen.getByRole("button", { name: "Remove Timaru" }));
     await user.click(screen.getByRole("button", { name: "Save" }));
+
     await screen.findByText("Profile saved.");
     expect(savedBody(calls).regions).toEqual(["Auckland"]);
   });
 
-  it("ticks an existing place instead of adding a duplicate", async () => {
+  it("does not add a typed place twice", async () => {
     const calls = withProfile(profile());
     const user = userEvent.setup();
     renderPage(<Profile />);
     await screen.findByText("resume.pdf");
 
-    await user.type(screen.getByLabelText("Add a town or region"), "wellington{Enter}");
+    await user.type(await screen.findByLabelText("Type a place"), "auckland{Enter}");
 
-    expect(screen.getAllByRole("checkbox", { name: /wellington/i })).toHaveLength(1);
+    expect(within(screen.getByRole("list", { name: "Your places" })).getAllByRole("listitem")).toHaveLength(1);
     await user.click(screen.getByRole("button", { name: "Save" }));
     await screen.findByText("Profile saved.");
-    expect(savedBody(calls).regions).toEqual(["Auckland", "Wellington"]);
+    expect(savedBody(calls).regions).toEqual(["Auckland"]);
   });
 
   it("can search all of New Zealand", async () => {
@@ -277,28 +301,56 @@ describe("Profile", () => {
     const user = userEvent.setup();
     renderPage(<Profile />);
     await screen.findByText("resume.pdf");
-    const everywhere = screen.getByRole("checkbox", { name: "All of New Zealand" });
+    const everywhere = await screen.findByRole("radio", { name: "All of New Zealand" });
     expect(everywhere).not.toBeChecked();
 
     await user.click(everywhere);
 
     expect(everywhere).toBeChecked();
-    expect(screen.getByRole("checkbox", { name: "Auckland" })).not.toBeChecked();
+    expect(screen.queryByRole("checkbox", { name: "Auckland" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Save" }));
     await screen.findByText("Profile saved.");
     expect(savedBody(calls).regions).toEqual([]);
   });
 
-  it("turns off all of New Zealand when a place is chosen", async () => {
+  it("region check boxes show only after Only these places is chosen", async () => {
     withProfile(profile({ regions: [] }));
     const user = userEvent.setup();
     renderPage(<Profile />);
     await screen.findByText("resume.pdf");
-    expect(screen.getByRole("checkbox", { name: "All of New Zealand" })).toBeChecked();
+    expect(await screen.findByRole("radio", { name: "All of New Zealand" })).toBeChecked();
+    expect(screen.queryByRole("checkbox", { name: "Wellington" })).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole("checkbox", { name: "Dunedin" }));
+    await user.click(screen.getByRole("radio", { name: "Only these places" }));
 
-    expect(screen.getByRole("checkbox", { name: "All of New Zealand" })).not.toBeChecked();
+    expect(await screen.findByRole("checkbox", { name: "Wellington" })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "All of New Zealand" })).not.toBeChecked();
+    expect(screen.getByRole("radio", { name: "Only these places" })).toBeChecked();
+  });
+
+  it("save buttons are disabled when only these places has nothing ticked", async () => {
+    withProfile(profile());
+    const user = userEvent.setup();
+    renderPage(<Profile />);
+    await screen.findByText("resume.pdf");
+
+    await user.click(await screen.findByRole("checkbox", { name: "Auckland" }));
+
+    expect(
+      screen.getByText("Choose at least one place, or choose All of New Zealand."),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save and run search" })).toBeDisabled();
+  });
+
+  it("old saved places show in the picker", async () => {
+    withProfile(profile({ regions: ["Christchurch", "Wellington"] }));
+    renderPage(<Profile />);
+    await screen.findByText("resume.pdf");
+
+    const chips = within(await screen.findByRole("list", { name: "Your places" }));
+    expect(chips.getByText("Christchurch")).toBeInTheDocument();
+    expect(chips.getByText("Wellington (region)")).toBeInTheDocument();
   });
 
   it("saves your name and contact details for resumes", async () => {
@@ -375,6 +427,7 @@ describe("Profile", () => {
     mockApi({
       "GET /profile": () => ({ body: profile() }),
       "GET /deep-search": deepSearch,
+      "GET /profile/places": () => ({ body: PLACES }),
       "GET /profile/resumes": () => ({ body: [] }),
       "PUT /profile": () => ({ status: 500, body: { detail: "Database down" } }),
     });

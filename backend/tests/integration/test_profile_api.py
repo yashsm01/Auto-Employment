@@ -159,6 +159,22 @@ def test_saving_rejects_invalid_values(client, change):
 
 
 @pytest.mark.parametrize(
+    "change",
+    [{"shortlist_threshold": 101}, {"work_rights": "unknown"}, {"salary_min": -1}],
+)
+def test_saving_search_settings_rejects_invalid_values(client, change):
+    profile = client.get("/profile").json()
+    body = {
+        key: profile[key] for key in (
+            "search_queries", "regions", "work_rights", "salary_min",
+            "avoid_keywords", "shortlist_threshold",
+        )
+    }
+
+    assert client.put("/profile/search", json={**body, **change}).status_code == 422
+
+
+@pytest.mark.parametrize(
     ("method", "path"),
     [
         ("POST", "/runs/lead"),
@@ -236,7 +252,7 @@ def test_changing_areas_closes_outside_jobs(client, conn):
     assert _status(conn, outside_found) == "closed"
     assert _status(conn, outside_shortlisted) == "closed"
     assert _status(conn, inside) == "found"
-    assert _notes(conn, outside_found) == ["Outside your areas"]
+    assert _notes(conn, outside_found) == ["Outside your places"]
     assert _notes(conn, inside) == []
 
 

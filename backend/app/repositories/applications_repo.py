@@ -6,6 +6,7 @@ import psycopg
 
 from app.repositories import runs_repo
 from app.schemas.job import ScoreResult
+from app.schemas.jobs_list import JobFilters
 
 _CARD_COLUMNS = """
     a.id, a.status, a.score, a.matched_skills, a.missing_skills, a.score_reason,
@@ -115,10 +116,17 @@ def open_with_places(conn: psycopg.Connection, profile_id: UUID | str) -> list[d
     """Found and shortlisted applications, with the job fields that decide area matching."""
     return conn.execute(
         """
-        select a.id, j.source, j.title, j.location, j.region
+        select a.id, j.source, j.title, j.location, j.region,
+               coalesce(c.name, 'Unknown employer') as company
         from applications a
         join jobs j on j.id = a.job_id
+        left join companies c on c.id = j.company_id
         where a.profile_id = %s and a.status in ('found', 'shortlisted')
+          and not exists (
+              select 1 from events e
+              where e.application_id = a.id and e.type = 'shortlisted'
+                and (e.payload->>'anyway')::boolean
+          )
         """,
         (profile_id,),
     ).fetchall()
@@ -327,4 +335,144 @@ def review_row(
         where a.profile_id = %s and a.id = %s
         """,
         (profile_id, application_id),
+    ).fetchone()
+
+
+# The Jobs page. Every job of a profile, with the town and group worked out in SQL.
+# `town` matches application_service._city; the remote test is a whole word, as contains_term is.
+_JOBS_LISTED = r"""
+    listed as (
+        select a.id, a.status, a.score, a.created_at, a.applied_at, j.company_id, j.title,
+               j.location, j.region, j.source, j.external_id, j.url,
+               coalesce(c.name, 'Unknown employer') as company,
+               case
+                   when j.location ~* '\mremotes?\M' then 'Remote'
+                   else coalesce(
+                       nullif(btrim(j.region), ''),
+                       nullif(btrim(split_part(j.location, ',', 1)), ''),
+                       'New Zealand'
+                   )
+               end as town,
+               case
+                   when a.status = 'shortlisted' then 'shortlisted'
+                   when a.status <> 'closed' then 'in_play'
+                   when a.applied_at is not null then 'closed_after_applying'
+                   when exists (
+                       select 1 from feedback f
+                       where f.application_id = a.id and f.action = 'skip'
+                   ) then 'skipped'
+                   else 'turned_down'
+               end as group_key
+        from applications a
+        join jobs j on j.id = a.job_id
+        left join companies c on c.id = j.company_id
+        where a.profile_id = %(profile_id)s
+    )
+"""
+_JOBS_FILTERED = """
+    filtered as (
+        select * from listed
+        where (%(min_score)s::int is null or score >= %(min_score)s)
+          and (%(max_score)s::int is null or score <= %(max_score)s)
+          and (%(source)s::text is null or source = %(source)s)
+          and (%(town)s::text is null or town = %(town)s)
+          and (%(days)s::int is null
+               or created_at >= now() - make_interval(days => %(days)s::int))
+          and (%(pattern)s::text is null or title ilike %(pattern)s or company ilike %(pattern)s)
+    )
+"""
+_JOBS_SORTS = {
+    "newest": "f.created_at desc, f.id",
+    "score": "f.score desc nulls last, f.created_at desc, f.id",
+}
+
+
+def _ilike_pattern(q: str | None) -> str | None:
+    if not q:
+        return None
+    escaped = q.replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_")
+    return f"%{escaped}%"
+
+
+def job_list(
+    conn: psycopg.Connection, profile_id: UUID, filters: JobFilters, page: int, page_size: int
+) -> tuple[list[dict[str, Any]], int, dict[str, int]]:
+    """A page of jobs, the total for the chosen status, and the count for every status."""
+    params = {
+        "profile_id": profile_id,
+        "min_score": filters.min_score,
+        "max_score": filters.max_score,
+        "source": filters.source,
+        "town": filters.town,
+        "days": filters.found_within_days,
+        "pattern": _ilike_pattern(filters.q),
+        "status": filters.status,
+        "limit": page_size,
+        "offset": (page - 1) * page_size,
+    }
+    counts = conn.execute(
+        f"""
+        with {_JOBS_LISTED}, {_JOBS_FILTERED}
+        select count(*) as "all",
+               count(*) filter (where status <> 'closed') as in_play,
+               count(*) filter (where group_key = 'shortlisted') as shortlisted,
+               count(*) filter (where group_key = 'turned_down') as turned_down,
+               count(*) filter (where group_key = 'skipped') as skipped,
+               count(*) filter (where group_key = 'closed_after_applying')
+                   as closed_after_applying
+        from filtered
+        """,
+        params,
+    ).fetchone()
+    counts = dict(counts)
+    rows = conn.execute(
+        f"""
+        with {_JOBS_LISTED}, {_JOBS_FILTERED}
+        select f.id, f.status, f.group_key, f.score, f.title, f.company, f.town, f.location,
+               f.region, f.source, f.external_id, f.url, f.created_at, f.applied_at,
+               note.text as latest_note
+        from filtered f
+        left join lateral (
+            select e.payload->>'text' as text
+            from events e
+            where e.application_id = f.id and e.type = 'note'
+            order by e.created_at desc
+            limit 1
+        ) note on true
+        where %(status)s = 'all'
+           or (%(status)s = 'in_play' and f.status <> 'closed')
+           or f.group_key = %(status)s
+        order by {_JOBS_SORTS[filters.sort]}
+        limit %(limit)s offset %(offset)s
+        """,
+        params,
+    ).fetchall()
+    return rows, counts[filters.status], counts
+
+
+def job_filter_options(conn: psycopg.Connection, profile_id: UUID) -> tuple[list[str], list[str]]:
+    """The source keys and towns of every job the profile has, ignoring any filter."""
+    row = conn.execute(
+        f"""
+        with {_JOBS_LISTED}
+        select array(select distinct source from listed order by source) as sources,
+               array(select distinct town from listed order by town) as towns
+        """,
+        {"profile_id": profile_id},
+    ).fetchone()
+    return list(row["sources"]), list(row["towns"])
+
+
+def shortlist_check(
+    conn: psycopg.Connection, profile_id: UUID, application_id: UUID
+) -> dict[str, Any] | None:
+    return conn.execute(
+        """
+        select a.status, a.applied_at, j.company_id, j.location, j.region, j.title, j.source
+        from applications a
+        join jobs j on j.id = a.job_id
+        where a.id = %s and a.profile_id = %s
+        for update of a
+        """,
+        (application_id, profile_id),
     ).fetchone()

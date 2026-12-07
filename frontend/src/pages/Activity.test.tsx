@@ -2,9 +2,9 @@ import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
-import type { ActivityView } from "../api/activity";
+import type { ActivityItem, ActivityView } from "../api/activity";
 import { mockApi, renderPage } from "../test/utils";
-import Activity from "./Activity";
+import Activity, { searchReadLine } from "./Activity";
 
 function view(overrides: Partial<ActivityView> = {}): ActivityView {
   return {
@@ -22,6 +22,51 @@ function view(overrides: Partial<ActivityView> = {}): ActivityView {
     ...overrides,
   };
 }
+
+function searchItem(overrides: Partial<ActivityItem> = {}): ActivityItem {
+  return {
+    kind: "search",
+    at: "2026-11-28T09:00:00Z",
+    status: "ok",
+    application_id: null,
+    application_kind: null,
+    job_title: null,
+    company: null,
+    to: null,
+    subject: null,
+    job_source: null,
+    address_source: null,
+    invited_in: null,
+    approved_by: null,
+    follow_up_number: null,
+    text: null,
+    error: null,
+    sources: [],
+    shortlisted: null,
+    fetched: null,
+    dropped: {},
+    ...overrides,
+  };
+}
+
+describe("searchReadLine", () => {
+  it("says what the search read and what it dropped", () => {
+    const item = searchItem({
+      fetched: 132,
+      dropped: { already_seen: 130, wrong_region: 2 },
+    });
+
+    expect(searchReadLine(item)).toBe("Read 132 jobs: 130 already seen, 2 outside your places.");
+  });
+
+  it("uses the singular and omits the drops when nothing was dropped", () => {
+    expect(searchReadLine(searchItem({ fetched: 1, dropped: {} }))).toBe("Read 1 job.");
+  });
+
+  it("gives nothing when the run has no fetched count", () => {
+    expect(searchReadLine(searchItem({ fetched: null }))).toBeNull();
+  });
+});
 
 const emailItem = {
   kind: "email" as const,
@@ -301,6 +346,26 @@ describe("Activity", () => {
     expect(await screen.findByText("Search failed")).toBeInTheDocument();
     expect(screen.getByText("Trade Me: 0 jobs, not connected")).toBeInTheDocument();
     expect(screen.getByText("Google Maps quota reached")).toBeInTheDocument();
+  });
+
+  it("shows the read and drop counts under a search", async () => {
+    mockApi({
+      "GET /activity": () => ({
+        body: view({
+          items: [
+            searchItem({
+              fetched: 132,
+              dropped: { already_seen: 130, wrong_region: 2 },
+            }),
+          ],
+        }),
+      }),
+    });
+    renderPage(<Activity />, "/activity");
+
+    expect(
+      await screen.findByText("Read 132 jobs: 130 already seen, 2 outside your places."),
+    ).toBeInTheDocument();
   });
 
   it("shows a plain message when nothing happened", async () => {

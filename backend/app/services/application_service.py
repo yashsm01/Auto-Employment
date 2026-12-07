@@ -10,7 +10,14 @@ from app.chains.resume_sections_chain import ResumeSectionsChain
 from app.core.errors import Conflict, NotFound
 from app.core.normalize import contains_term
 from app.core.urls import safe_url
-from app.repositories import applications_repo, companies_repo, events_repo, runs_repo, skills_repo
+from app.repositories import (
+    applications_repo,
+    companies_repo,
+    events_repo,
+    profiles_repo,
+    runs_repo,
+    skills_repo,
+)
 from app.schemas.application import (
     ApplicationDetail,
     BoardCard,
@@ -26,7 +33,15 @@ from app.schemas.application import (
 from app.schemas.contacts import EmployerContacts
 from app.schemas.feedback import Decision
 from app.schemas.job import ScoreResult, StoredJob
-from app.services import contact_service, coverage_service
+from app.schemas.jobs_list import (
+    FilterOption,
+    JobFilters,
+    JobList,
+    JobRow,
+    ShortlistAnyway,
+    StatusCounts,
+)
+from app.services import contact_service, coverage_service, lead_service
 
 _COLUMNS = (
     ("shortlisted", "Shortlisted", ("shortlisted",)),
@@ -58,6 +73,9 @@ _BOARD_LABELS = {
     "ashby": "Ashby",
 }
 _DECISIONS = {"approve": ("tailoring", "approved"), "skip": ("closed", "skipped")}
+_OUTSIDE_PLACES_NOTES = ("Outside your areas", "Outside your places")
+NOT_SHORTLISTABLE_STATUS = "Only a turned-down or skipped job can be shortlisted."
+NOT_SHORTLISTABLE_NZ = "A job outside New Zealand can't be shortlisted."
 
 
 def record_rejected(conn: psycopg.Connection, profile_id: str, jobs: list[StoredJob]) -> None:
@@ -117,6 +135,112 @@ def decide(
             conn, event_type, application_id=application_id, company_id=row["company_id"]
         )
     return DecisionResponse(id=application_id, status=status)
+
+
+def shortlist_anyway(
+    conn: psycopg.Connection, profile_id: UUID, application_id: UUID
+) -> ShortlistAnyway:
+    """Put a turned-down or skipped job back on the shortlist, if it is in New Zealand."""
+    with conn.transaction():
+        row = applications_repo.shortlist_check(conn, profile_id, application_id)
+        if row is None:
+            raise NotFound("Application not found")
+        if row["status"] != "closed" or row["applied_at"] is not None:
+            raise Conflict(NOT_SHORTLISTABLE_STATUS)
+        regions = profiles_repo.saved_regions(conn, profile_id)
+        problem = lead_service.place_problem(
+            row["location"], row["region"], row["title"], row["source"], regions
+        )
+        if problem == "outside_nz":
+            raise Conflict(NOT_SHORTLISTABLE_NZ)
+
+        applications_repo.set_status(conn, application_id, "shortlisted")
+        events_repo.add(
+            conn,
+            "shortlisted",
+            application_id=application_id,
+            company_id=row["company_id"],
+            payload={"anyway": True},
+        )
+    return ShortlistAnyway(id=application_id, status="shortlisted")
+
+
+def job_list(
+    conn: psycopg.Connection, profile_id: UUID, filters: JobFilters, page: int, page_size: int
+) -> JobList:
+    """One page of the Jobs page: the counts, the filter choices and a reason for each job."""
+    rows, total, counts = applications_repo.job_list(conn, profile_id, filters, page, page_size)
+    sources, towns = applications_repo.job_filter_options(conn, profile_id)
+    regions = profiles_repo.saved_regions(conn, profile_id)
+    threshold = profiles_repo.saved_threshold(conn, profile_id) or 0
+    return JobList(
+        items=[_job_row(row, regions, threshold) for row in rows],
+        total=total,
+        page=page,
+        page_size=page_size,
+        counts=StatusCounts(**counts),
+        sources=[FilterOption(value=key, label=SOURCE_LABELS.get(key, key)) for key in sources],
+        towns=towns,
+    )
+
+
+def _job_row(row: dict[str, Any], regions: list[str], threshold: int) -> JobRow:
+    unapplied_closed = row["status"] == "closed" and row["applied_at"] is None
+    problem = (
+        lead_service.place_problem(
+            row["location"], row["region"], row["title"], row["source"], regions
+        )
+        if unapplied_closed
+        else None
+    )
+    return JobRow(
+        id=row["id"],
+        title=row["title"],
+        company=row["company"],
+        town=row["town"],
+        score=row["score"],
+        source=row["source"],
+        source_label=source_label(row["source"], row["external_id"]),
+        url=safe_url(row["url"]),
+        found_at=row["created_at"],
+        group=row["group_key"],
+        status=row["status"],
+        reason=_job_reason(row, problem, threshold),
+        can_shortlist=unapplied_closed and problem != "outside_nz",
+    )
+
+
+def _job_reason(row: dict[str, Any], problem: str | None, threshold: int) -> str:
+    group = row["group_key"]
+    if group == "shortlisted":
+        return "Waiting for your decision"
+    if row["status"] == "found":
+        return "Found, not shortlisted yet"
+    if group == "in_play":
+        return _STATUS_META[row["status"]]
+    if group == "skipped":
+        return "Skipped by you"
+    if group == "closed_after_applying":
+        return "Closed after applying"
+    return _turned_down_reason(row, problem, threshold)
+
+
+def _turned_down_reason(row: dict[str, Any], problem: str | None, threshold: int) -> str:
+    if problem == "outside_nz":
+        return "Outside New Zealand"
+    if problem == "outside_places":
+        return "Outside your places"
+    note = row["latest_note"]
+    if note in _OUTSIDE_PLACES_NOTES:
+        return "Closed when it was outside your places"
+    if note == "Outside New Zealand" or (note or "").startswith("Closed"):
+        return note
+    score = row["score"]
+    if score == 0:
+        return "No skills in common with your CV"
+    if score is not None and score < threshold:
+        return f"Scored {score}, below your shortlist score of {threshold}"
+    return "Closed by the app"
 
 
 def company_of(conn: psycopg.Connection, application_id: UUID) -> UUID | None:

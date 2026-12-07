@@ -4,7 +4,13 @@ from uuid import UUID
 import psycopg
 from psycopg.types.json import Jsonb
 
-from app.schemas.resume import BoardEntry, ProfileUpdate, ResumeProfile, SearchPreferences
+from app.schemas.resume import (
+    BoardEntry,
+    ProfileUpdate,
+    ResumeProfile,
+    SearchPreferences,
+    SearchSettingsUpdate,
+)
 
 
 def first_profile_id(conn: psycopg.Connection) -> UUID | None:
@@ -233,6 +239,31 @@ def saved_threshold(conn: psycopg.Connection, profile_id: UUID) -> int | None:
         "select shortlist_threshold from profiles where id = %s", (profile_id,)
     ).fetchone()
     return row["shortlist_threshold"] if row else None
+
+
+def update_search_settings(
+    conn: psycopg.Connection, profile_id: UUID, update: SearchSettingsUpdate
+) -> None:
+    """Save the six search settings. Titles, skills, tools and boards are not touched."""
+    conn.execute(
+        """
+        update profiles set
+            regions = %s, work_rights = %s, salary_min = %s,
+            avoid_keywords = %s, shortlist_threshold = %s
+        where id = %s
+        """,
+        (
+            update.regions, update.work_rights, update.salary_min,
+            update.avoid_keywords, update.shortlist_threshold, profile_id,
+        ),
+    )
+    conn.execute(
+        """
+        update resume_profiles set search_queries = %s, updated_at = now()
+        where resume_id = current_base_resume_id(%s)
+        """,
+        (update.search_queries, profile_id),
+    )
 
 
 def update_profile(conn: psycopg.Connection, profile_id: UUID, update: ProfileUpdate) -> None:

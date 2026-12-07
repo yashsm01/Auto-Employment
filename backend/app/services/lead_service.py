@@ -2,21 +2,26 @@
 
 import hashlib
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 import psycopg
 
 from app.core.errors import NotFound, ProviderError
 from app.core.normalize import contains_term
-from app.core.nz_places import fold_place, is_nz_location, mentions_nz_place
+from app.core.nz_places import Pick, Place, fold_place, locate, read_pick
 from app.providers.jobs.base import JobSource
 from app.repositories import jobs_repo, profiles_repo
 from app.schemas.job import JobDraft
 from app.schemas.resume import ResumeProfile, SearchPreferences
 
 DEFAULT_QUERY_LIMIT = 10
+# Why a fetched job is left out of a search, in the order the search reports them.
+DROP_KEYS = (
+    "already_seen", "repeat", "closed", "avoided_title", "low_pay", "outside_nz", "wrong_region",
+)
 NO_SOURCES_MESSAGE = (
     "No job sources are connected yet. Connect Google Maps, Gmail alerts or Trade Me, "
     "or add a company careers board on your profile."
@@ -38,7 +43,7 @@ def fetch_all(
     """Search every source. A failing source is reported and the others continue."""
     if not sources:
         return [], [NO_SOURCES_MESSAGE], []
-    keywords = list(dict.fromkeys(keywords_for(query, regions) for query in queries))
+    keywords = search_words(queries, regions)
     jobs: list[JobDraft] = []
     errors: list[str] = []
     report: list[dict[str, Any]] = []
@@ -65,44 +70,56 @@ def fetch_all(
     return jobs, errors, report
 
 
+@dataclass
+class CleanResult:
+    jobs: list[JobDraft]
+    dropped: dict[str, int]
+
+
 def clean(
     conn: psycopg.Connection,
     jobs: Iterable[JobDraft],
     prefs: SearchPreferences,
     now: datetime,
-) -> list[JobDraft]:
-    """Remove unwanted jobs, repeats, and anything already stored."""
-    unique = dedupe_jobs(drop_unwanted(jobs, prefs, now))
+) -> CleanResult:
+    """Remove unwanted jobs, repeats, and anything already stored, counting each drop."""
+    dropped = dict.fromkeys(DROP_KEYS, 0)
+    wanted = []
+    for job in jobs:
+        reason = drop_reason(job, prefs, now)
+        if reason is None:
+            wanted.append(job)
+        else:
+            dropped[reason] += 1
+    unique = dedupe_jobs(wanted)
+    dropped["repeat"] = len(wanted) - len(unique)
     stored = jobs_repo.existing_hashes(conn, [job_hash(job) for job in unique])
-    return [job for job in unique if job_hash(job) not in stored]
+    fresh = [job for job in unique if job_hash(job) not in stored]
+    dropped["already_seen"] = len(unique) - len(fresh)
+    return CleanResult(jobs=fresh, dropped=dropped)
 
 
 def build_queries(
     resume: ResumeProfile, prefs: SearchPreferences, limit: int = DEFAULT_QUERY_LIMIT
 ) -> list[str]:
-    """Use the queries the user saved, or combine resume titles and skills with regions."""
+    """Use the queries the user saved, or the resume's titles then skills. Never adds a place."""
     if resume.search_queries:
         return resume.search_queries[:limit]
 
     terms = [*resume.titles, *(skill.name for skill in resume.skills)]
-    if not prefs.regions:  # all of New Zealand
-        return list({term.casefold(): term for term in reversed(terms)}.values())[::-1][:limit]
-
-    queries: dict[str, str] = {}
+    unique: dict[str, str] = {}
     for term in terms:
-        for region in prefs.regions:
-            query = f"{term} {region}"
-            queries.setdefault(query.casefold(), query)
-    if len(queries) <= limit:
-        return list(queries.values())
+        unique.setdefault(term.casefold(), term)
+    return list(unique.values())[:limit]
 
-    # Location is filtered after fetching, so many towns must not crowd out a job title.
-    chosen = {f"{title} {prefs.regions[0]}".casefold() for title in resume.titles[:limit]}
-    for key in queries:
-        if len(chosen) >= limit:
-            break
-        chosen.add(key)
-    return [query for key, query in queries.items() if key in chosen]
+
+def search_words(queries: Iterable[str], regions: list[str]) -> list[str]:
+    """The search words for each query, without repeats (first spelling kept)."""
+    unique: dict[str, str] = {}
+    for query in queries:
+        words = keywords_for(query, regions)
+        unique.setdefault(words.casefold(), words)
+    return list(unique.values())
 
 
 def keywords_for(query: str, regions: Iterable[str]) -> str:
@@ -139,60 +156,87 @@ def dedupe_jobs(jobs: Iterable[JobDraft], seen: Iterable[str] = ()) -> list[JobD
     return kept
 
 
-def place_in_regions(place_text: str, regions: list[str], title: str = "") -> bool:
-    """True if a place (or a remote job's title) matches one of the chosen regions.
+# Sources that are never checked against NZ: trademe and nearby only list NZ jobs, and
+# example is test data.
+UNCHECKED_SOURCES = frozenset({"trademe", "nearby", "example"})
 
-    An empty list means all of New Zealand, so the place must be recognised as NZ.
-    """
-    if not regions:
-        return is_nz_location(place_text) or mentions_nz_place(place_text)
 
-    place = fold_place(place_text)
-    for region in regions:
-        wanted = fold_place(region)
-        if wanted.startswith("remote"):
-            if contains_term(f"{place} {fold_place(title)}", "remote"):
-                return True
-        elif contains_term(place, wanted):
+def _picked(picks: list[Pick], place: Place, location: str, region: str, title: str) -> bool:
+    """True if the place matches one of the chosen places (regions, towns, custom text, remote)."""
+    text = fold_place(f"{location} {region}")
+    remote_text = fold_place(f"{location} {title}")
+    for pick in picks:
+        if pick.kind == "region" and pick.region in place.regions:
+            return True
+        if pick.kind == "town" and pick.town in place.towns:
+            return True
+        if pick.kind == "custom" and contains_term(text, fold_place(pick.saved)):
+            return True
+        if pick.kind == "remote" and contains_term(remote_text, "remote"):
             return True
     return False
 
 
-# Sources that only ever list New Zealand jobs, so a job with no location can be kept.
-NZ_ONLY_SOURCES = frozenset({"trademe", "nearby"})
+def _picks(regions: list[str]) -> tuple[list[Pick], list[str]]:
+    """The chosen places that count, and the typed ones. A blank pick is not a place."""
+    picks = [read_pick(saved) for saved in regions if saved.strip()]
+    return picks, [pick.saved for pick in picks if pick.kind == "custom"]
 
 
-def in_regions(
+def place_problem(
     location: str, region: str, title: str, source: str, regions: list[str]
-) -> bool:
-    if not regions:
-        # All of New Zealand. NZ-only sources are always kept. Other sources are kept when
-        # the location names NZ or a known NZ place, and a blank location is dropped.
-        if source in NZ_ONLY_SOURCES:
-            return True
-        return bool(location.strip()) and (
-            is_nz_location(location) or mentions_nz_place(location)
-        )
+) -> Literal["outside_nz", "outside_places"] | None:
+    """Why a job is outside the search, or None if it is kept.
+
+    No places chosen (an empty list, or only blank ones) means all of New Zealand.
+    """
+    picks, custom = _picks(regions)
+    if not picks:
+        if source in UNCHECKED_SOURCES:
+            return None
+        if not location.strip():
+            return "outside_nz"
+        return None if locate(location, region).in_nz else "outside_nz"
+
+    place = locate(location, region, custom)
     # Global company boards list jobs in other countries, some in same-named places.
-    if source == "ats" and not is_nz_location(location, regions):
-        return False
-    return place_in_regions(f"{location} {region}", regions, title)
+    if source not in UNCHECKED_SOURCES and not place.in_nz:
+        return "outside_nz"
+    if _picked(picks, place, location, region, title):
+        return None
+    return "outside_places"
 
 
-def _in_regions(job: JobDraft, regions: list[str]) -> bool:
-    return in_regions(job.location, job.region, job.title, job.source, regions)
+def place_in_regions(place_text: str, regions: list[str], title: str = "") -> bool:
+    """True if a Google Maps address (or a remote job's title) matches the chosen places.
+
+    With no places chosen the address must be in New Zealand. With places chosen, the NZ check
+    is not applied.
+    """
+    picks, custom = _picks(regions)
+    if not picks:
+        return locate(place_text).in_nz
+    return _picked(picks, locate(place_text, known_places=custom), place_text, "", title)
 
 
-def is_wanted(job: JobDraft, prefs: SearchPreferences, now: datetime) -> bool:
+def drop_reason(job: JobDraft, prefs: SearchPreferences, now: datetime) -> str | None:
+    """The first reason a job is left out (a DROP_KEYS entry), or None if it is wanted."""
     if job.closes_at is not None and job.closes_at <= now:
-        return False
+        return "closed"
     if any(contains_term(job.title, word) for word in prefs.avoid_keywords):
-        return False
+        return "avoided_title"
     if prefs.salary_min is not None:
         top_pay = job.salary_max if job.salary_max is not None else job.salary_min
         if top_pay is not None and top_pay < prefs.salary_min:
-            return False
-    return _in_regions(job, prefs.regions)
+            return "low_pay"
+    problem = place_problem(job.location, job.region, job.title, job.source, prefs.regions)
+    if problem is None:
+        return None
+    return "outside_nz" if problem == "outside_nz" else "wrong_region"
+
+
+def is_wanted(job: JobDraft, prefs: SearchPreferences, now: datetime) -> bool:
+    return drop_reason(job, prefs, now) is None
 
 
 def drop_unwanted(

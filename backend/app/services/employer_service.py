@@ -9,6 +9,7 @@ from uuid import UUID
 import psycopg
 
 from app.core.errors import Conflict, NotFound, ProviderError
+from app.core.nz_places import search_place
 from app.core.urls import safe_url
 from app.providers.company.places import PlaceMatch
 from app.providers.company.website_reader import is_allowed_url
@@ -38,13 +39,24 @@ def _map_url(name: str, address: str | None) -> str:
     return f"https://www.google.com/maps/search/?api=1&query={quote(place)}"
 
 
+def _used_today(data: dict[str, Any], today: date) -> int:
+    usage = data.get("places_usage") or {}
+    return usage.get("count", 0) if usage.get("date") == today.isoformat() else 0
+
+
+def maps_searches_left(
+    conn: psycopg.Connection, profile_id: UUID, today: date, daily_limit: int
+) -> int:
+    data = employers_repo.load_data(conn, profile_id)
+    return max(daily_limit - _used_today(data, today), 0)
+
+
 def _use_search(
     conn: psycopg.Connection, profile_id: UUID, today: date, daily_limit: int
 ) -> int | None:
     """Count one Maps search. Returns searches left, or None if the daily limit is reached."""
     data = employers_repo.load_data(conn, profile_id, lock=True)
-    usage = data.get("places_usage") or {}
-    used = usage.get("count", 0) if usage.get("date") == today.isoformat() else 0
+    used = _used_today(data, today)
     if used >= daily_limit:
         return None
     employers_repo.update_data(
@@ -254,8 +266,8 @@ def _search_terms(
     resume: ResumeProfile, prefs: SearchPreferences, business_types: Sequence[str]
 ) -> list[str]:
     """Every search, town by town. The business types chosen by the user replace the titles."""
-    towns = [town for town in prefs.regions if not town.casefold().startswith("remote")]
-    towns = towns or ["New Zealand"]
+    places = [search_place(saved) for saved in prefs.regions]
+    towns = list(dict.fromkeys(place for place in places if place)) or ["New Zealand"]
     if business_types:
         return [f"{kind} in {town}" for town in towns for kind in business_types]
     terms = resume.titles[:MAX_DISCOVERY_TERMS] or [

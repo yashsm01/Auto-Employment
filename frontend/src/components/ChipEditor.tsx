@@ -1,5 +1,10 @@
 import { useId, useState, type KeyboardEvent } from "react";
 
+/** Chip lists hold each value once, ignoring case. */
+export const withValue = (items: string[], value: string) =>
+  items.some((item) => item.toLowerCase() === value.toLowerCase()) ? items : [...items, value];
+export const withoutValue = (items: string[], value: string) => items.filter((item) => item !== value);
+
 type Props = {
   items: { key: string; label: string }[];
   addLabel: string;

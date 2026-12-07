@@ -345,6 +345,29 @@ def test_search_runs_show_each_source(conn, client):
     assert searches[0]["sources"][2]["detail"] == "Found 43 employers to check"
 
 
+def test_search_run_reports_fetched_jobs_and_the_drops_it_counts(conn, client):
+    _lead_run(conn, at=NOW - timedelta(hours=3), output={
+        "fetched": 132,
+        "dropped": {"already_seen": 130, "wrong_region": 2, "bogus": 5, "low_pay": "x"},
+    })
+    conn.commit()
+
+    searches = _items(client, kind="searches")
+
+    assert searches[0]["fetched"] == 132
+    assert searches[0]["dropped"] == {"already_seen": 130, "wrong_region": 2}
+
+
+def test_search_run_without_a_fetched_count_shows_none(conn, client):
+    _lead_run(conn, at=NOW - timedelta(hours=3), output={"shortlisted": 0})
+    conn.commit()
+
+    searches = _items(client, kind="searches")
+
+    assert searches[0]["fetched"] is None
+    assert searches[0]["dropped"] == {}
+
+
 def test_another_profiles_activity_is_not_shown(conn, client):
     other = conn.execute(
         "insert into profiles (full_name) values ('Another Person') returning id"

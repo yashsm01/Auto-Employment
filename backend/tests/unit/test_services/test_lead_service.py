@@ -5,22 +5,18 @@ from app.services.lead_service import (
     build_queries,
     dedupe_hash,
     dedupe_jobs,
+    drop_reason,
     drop_unwanted,
     keywords_for,
 )
 from tests.factories import NOW, make_job, make_prefs, make_resume
 
 
-def test_build_queries_combines_each_title_with_each_region():
+def test_build_queries_never_adds_a_place():
     resume = make_resume(titles=["Python Developer", "Backend Developer"], skills=[])
     prefs = make_prefs(regions=["Auckland", "Wellington"])
 
-    assert build_queries(resume, prefs) == [
-        "Python Developer Auckland",
-        "Python Developer Wellington",
-        "Backend Developer Auckland",
-        "Backend Developer Wellington",
-    ]
+    assert build_queries(resume, prefs) == ["Python Developer", "Backend Developer"]
 
 
 def test_build_queries_adds_top_skills_after_titles_up_to_the_limit():
@@ -30,11 +26,7 @@ def test_build_queries_adds_top_skills_after_titles_up_to_the_limit():
     )
     prefs = make_prefs(regions=["Auckland", "Wellington"])
 
-    assert build_queries(resume, prefs, limit=3) == [
-        "Python Developer Auckland",
-        "Python Developer Wellington",
-        "FastAPI Auckland",
-    ]
+    assert build_queries(resume, prefs, limit=2) == ["Python Developer", "FastAPI"]
 
 
 def test_build_queries_prefers_queries_the_user_saved():
@@ -117,3 +109,18 @@ def test_drop_unwanted_removes_jobs_paying_below_the_floor():
     kept = drop_unwanted([low, fair, unlisted], make_prefs(salary_min=65000), NOW)
 
     assert [job.external_id for job in kept] == ["fair", "unlisted"]
+
+
+def test_drop_reason_gives_the_first_reason_that_applies():
+    expired_senior = make_job(title="Senior Python Developer", closes_at=NOW - timedelta(days=1))
+    senior_elsewhere = make_job(title="Senior Python Developer", location="Dunedin, Otago",
+                                region="Otago")
+    goa_alert = make_job(source="gmail", location="Goa, India", region="")
+    dunedin = make_job(source="trademe", location="Dunedin, Otago", region="Otago")
+    prefs = make_prefs(regions=["Auckland"])
+
+    assert drop_reason(expired_senior, prefs, NOW) == "closed"
+    assert drop_reason(senior_elsewhere, prefs, NOW) == "avoided_title"
+    assert drop_reason(goa_alert, prefs, NOW) == "outside_nz"
+    assert drop_reason(dunedin, prefs, NOW) == "wrong_region"
+    assert drop_reason(make_job(), prefs, NOW) is None

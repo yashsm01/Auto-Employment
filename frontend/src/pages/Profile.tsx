@@ -2,29 +2,17 @@ import { useRef, useState, type ChangeEvent } from "react";
 
 import { cvName, type BoardEntry, type ProfileUpdate, type ProfileView, type SkillEntry } from "../api/profile";
 import { describeRun, type RunResponse } from "../api/runs";
-import ChipEditor from "../components/ChipEditor";
+import ChipEditor, { withValue, withoutValue } from "../components/ChipEditor";
 import DeepSearchSettings from "../components/DeepSearchSettings";
 import { ErrorNotice, ExampleTag, SuccessNotice } from "../components/Notice";
+import SearchSettingsForm, {
+  placesIncomplete,
+  type SearchSettings,
+} from "../components/SearchSettingsForm";
 import YourCvs from "../components/YourCvs";
 import { useChooseResume, useProfile, useSaveProfile, useUploadResume } from "../hooks/useProfile";
 import { useRunSearch } from "../hooks/usePipeline";
 
-const REGIONS = ["Auckland", "Wellington", "Christchurch", "Hamilton", "Tauranga", "Dunedin", "Remote NZ"];
-const PLACE_SUGGESTIONS = [
-  "Ashburton", "Bay of Plenty", "Blenheim", "Canterbury", "Gisborne", "Greymouth", "Hastings",
-  "Hawke's Bay", "Invercargill", "Kapiti Coast", "Levin", "Lower Hutt", "Manawatū", "Marlborough",
-  "Masterton", "Napier", "Nelson", "New Plymouth", "North Shore", "Northland", "Oamaru", "Otago",
-  "Palmerston North", "Porirua", "Pukekohe", "Queenstown", "Rangiora", "Rolleston", "Rotorua",
-  "Southland", "Taranaki", "Tasman", "Taupō", "Te Awamutu", "Timaru", "Upper Hutt", "Waikato",
-  "Wānaka", "West Coast", "Westport", "Whakatāne", "Whanganui", "Whangārei",
-];
-const WORK_RIGHTS = [
-  ["", "Not set"],
-  ["citizen", "Citizen"],
-  ["resident", "Resident"],
-  ["open_visa", "Open work visa"],
-  ["needs_sponsorship", "Needs sponsorship"],
-] as const;
 const PLATFORMS = [
   ["greenhouse", "Greenhouse"],
   ["lever", "Lever"],
@@ -43,10 +31,6 @@ const CONNECTIONS = [
 const skillLabel = (skill: SkillEntry) =>
   skill.years ? `${skill.name} · ${skill.years} yrs` : skill.name;
 
-const withoutValue = (items: string[], value: string) => items.filter((item) => item !== value);
-const withValue = (items: string[], value: string) =>
-  items.some((item) => item.toLowerCase() === value.toLowerCase()) ? items : [...items, value];
-
 function searchMessage(result: RunResponse): { ok?: string; problem?: string } {
   const outcome = describeRun(result);
   const note = outcome.summary ?? outcome.info;
@@ -62,12 +46,15 @@ type FormProps = {
 function ProfileForm({ profile, busy, onSave }: FormProps) {
   const [titles, setTitles] = useState(profile.titles);
   const [skills, setSkills] = useState(profile.skills);
-  const [queries, setQueries] = useState(profile.search_queries);
-  const [regions, setRegions] = useState(profile.regions);
-  const [workRights, setWorkRights] = useState<string>(profile.work_rights ?? "");
-  const [salary, setSalary] = useState(profile.salary_min?.toString() ?? "");
-  const [avoid, setAvoid] = useState(profile.avoid_keywords);
-  const [threshold, setThreshold] = useState(profile.shortlist_threshold);
+  const [search, setSearch] = useState<SearchSettings>({
+    search_queries: profile.search_queries,
+    regions: profile.regions,
+    work_rights: profile.work_rights,
+    salary_min: profile.salary_min,
+    avoid_keywords: profile.avoid_keywords,
+    shortlist_threshold: profile.shortlist_threshold,
+  });
+  const [onlyThese, setOnlyThese] = useState(profile.regions.length > 0);
   const [boards, setBoards] = useState(profile.boards);
   const [platform, setPlatform] = useState<BoardEntry["platform"]>("greenhouse");
   const [token, setToken] = useState("");
@@ -76,21 +63,6 @@ function ProfileForm({ profile, busy, onSave }: FormProps) {
   const [fullName, setFullName] = useState(profile.contact.name ?? "");
   const [email, setEmail] = useState(profile.contact.email ?? "");
   const [phone, setPhone] = useState(profile.contact.phone ?? "");
-
-  const [customPlaces, setCustomPlaces] = useState(
-    profile.regions.filter((region) => !REGIONS.includes(region)),
-  );
-  const [placeDraft, setPlaceDraft] = useState("");
-  const regionOptions = [...REGIONS, ...customPlaces];
-
-  const addPlace = () => {
-    const value = placeDraft.trim();
-    setPlaceDraft("");
-    if (!value) return;
-    const existing = regionOptions.find((option) => option.toLowerCase() === value.toLowerCase());
-    if (!existing) setCustomPlaces([...customPlaces, value]);
-    setRegions(withValue(regions, existing ?? value));
-  };
 
   const addBoard = () => {
     const name = token.trim();
@@ -109,18 +81,15 @@ function ProfileForm({ profile, busy, onSave }: FormProps) {
     setCompany("");
   };
 
+  const saveDisabled = busy || placesIncomplete(search, onlyThese);
+
   const save = (thenSearch: boolean) =>
     onSave(
       {
         titles,
         skills,
         tools: profile.tools,
-        search_queries: queries,
-        regions,
-        work_rights: (workRights || null) as ProfileUpdate["work_rights"],
-        salary_min: salary === "" ? null : Number(salary),
-        avoid_keywords: avoid,
-        shortlist_threshold: threshold,
+        ...search,
         boards,
         contact: {
           name: fullName.trim() || null,
@@ -133,164 +102,43 @@ function ProfileForm({ profile, busy, onSave }: FormProps) {
 
   return (
     <>
-      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,340px),1fr))] gap-4">
-        <section className="card flex flex-col gap-3">
-          <h2 className="m-0 font-display text-[17px] font-bold">What was read</h2>
-          <span className="label">Job titles</span>
-          <ChipEditor
-            addLabel="Add a job title"
-            items={titles.map((title) => ({ key: title, label: title }))}
-            onAdd={(value) => setTitles(withValue(titles, value))}
-            onRemove={(value) => setTitles(withoutValue(titles, value))}
-          />
-          <span className="label">Skills</span>
-          <ChipEditor
-            addLabel="Add a skill"
-            items={skills.map((skill) => ({ key: skill.name, label: skillLabel(skill) }))}
-            onAdd={(value) =>
-              setSkills(
-                skills.some((skill) => skill.name.toLowerCase() === value.toLowerCase())
-                  ? skills
-                  : [...skills, { name: value, years: null, level: null }],
-              )
-            }
-            onRemove={(value) => setSkills(skills.filter((skill) => skill.name !== value))}
-          />
-          {(profile.seniority || profile.industries.length > 0) && (
-            <p className="m-0 text-sm text-muted">
-              {[profile.seniority, profile.industries.join(", ")].filter(Boolean).join(" · ")}
-            </p>
-          )}
-        </section>
-
-        <section className="card flex flex-col gap-3">
-          <h2 className="m-0 font-display text-[17px] font-bold">Search queries</h2>
-          <p className="m-0 text-[13px] text-muted">
-            Leave this empty to build searches from your titles, skills and regions.
+      <section className="card flex flex-col gap-3">
+        <h2 className="m-0 font-display text-[17px] font-bold">What was read</h2>
+        <span className="label">Job titles</span>
+        <ChipEditor
+          addLabel="Add a job title"
+          items={titles.map((title) => ({ key: title, label: title }))}
+          onAdd={(value) => setTitles(withValue(titles, value))}
+          onRemove={(value) => setTitles(withoutValue(titles, value))}
+        />
+        <span className="label">Skills</span>
+        <ChipEditor
+          addLabel="Add a skill"
+          items={skills.map((skill) => ({ key: skill.name, label: skillLabel(skill) }))}
+          onAdd={(value) =>
+            setSkills(
+              skills.some((skill) => skill.name.toLowerCase() === value.toLowerCase())
+                ? skills
+                : [...skills, { name: value, years: null, level: null }],
+            )
+          }
+          onRemove={(value) => setSkills(skills.filter((skill) => skill.name !== value))}
+        />
+        {(profile.seniority || profile.industries.length > 0) && (
+          <p className="m-0 text-sm text-muted">
+            {[profile.seniority, profile.industries.join(", ")].filter(Boolean).join(" · ")}
           </p>
-          <ChipEditor
-            addLabel="Add a search"
-            placeholder="e.g. API developer Wellington"
-            items={queries.map((query) => ({ key: query, label: query }))}
-            onAdd={(value) => setQueries(withValue(queries, value))}
-            onRemove={(value) => setQueries(withoutValue(queries, value))}
-          />
-        </section>
-      </div>
+        )}
+      </section>
 
       <section className="card flex flex-col gap-4">
-        <h2 className="m-0 font-display text-[17px] font-bold">Preferences</h2>
-        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,220px),1fr))] gap-4">
-          <fieldset className="col-span-full m-0 flex flex-col gap-2 border-0 p-0">
-            <legend className="label mb-2 p-0">Cities, towns and regions</legend>
-            <div className="flex max-w-xl gap-2">
-              <label htmlFor="add-place" className="sr-only">
-                Add a town or region
-              </label>
-              <input
-                id="add-place"
-                className="input min-w-0 flex-1"
-                list="nz-places"
-                placeholder="Add any NZ town or region, e.g. Timaru"
-                value={placeDraft}
-                onChange={(event) => setPlaceDraft(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    addPlace();
-                  }
-                }}
-              />
-              <datalist id="nz-places">
-                {PLACE_SUGGESTIONS.map((place) => (
-                  <option key={place} value={place} />
-                ))}
-              </datalist>
-              <button type="button" className="btn" aria-label="Add this place" onClick={addPlace}>
-                Add
-              </button>
-            </div>
-            <div className="flex flex-wrap gap-x-3 gap-y-1">
-              <label className="flex min-h-9 items-center gap-1.5 text-sm font-semibold">
-                <input
-                  type="checkbox"
-                  checked={regions.length === 0}
-                  onChange={() => setRegions([])}
-                />
-                All of New Zealand
-              </label>
-              {regionOptions.map((region) => (
-                <label key={region} className="flex min-h-9 items-center gap-1.5 text-sm">
-                  <input
-                    type="checkbox"
-                    checked={regions.includes(region)}
-                    onChange={(event) =>
-                      setRegions(
-                        event.target.checked
-                          ? [...regions, region]
-                          : withoutValue(regions, region),
-                      )
-                    }
-                  />
-                  {region}
-                </label>
-              ))}
-            </div>
-          </fieldset>
-          <div className="flex flex-col gap-1.5">
-            <label className="label" htmlFor="work-rights">
-              Work rights
-            </label>
-            <select
-              id="work-rights"
-              className="input"
-              value={workRights}
-              onChange={(event) => setWorkRights(event.target.value)}
-            >
-              {WORK_RIGHTS.map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <label className="label" htmlFor="salary">
-              Lowest salary (NZ$ a year)
-            </label>
-            <input
-              id="salary"
-              className="input"
-              type="number"
-              min={0}
-              value={salary}
-              onChange={(event) => setSalary(event.target.value)}
-            />
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <label className="label" htmlFor="threshold">
-              Shortlist when score is at least {threshold}
-            </label>
-            <input
-              id="threshold"
-              type="range"
-              min={50}
-              max={95}
-              step={5}
-              value={threshold}
-              onChange={(event) => setThreshold(Number(event.target.value))}
-            />
-          </div>
-        </div>
-        <div className="flex flex-col gap-1.5">
-          <span className="label">Words to avoid in job titles</span>
-          <ChipEditor
-            addLabel="Add a word to avoid"
-            items={avoid.map((word) => ({ key: word, label: word }))}
-            onAdd={(value) => setAvoid(withValue(avoid, value))}
-            onRemove={(value) => setAvoid(withoutValue(avoid, value))}
-          />
-        </div>
+        <h2 className="m-0 font-display text-[17px] font-bold">Search settings</h2>
+        <SearchSettingsForm
+          value={search}
+          onChange={setSearch}
+          onlyThese={onlyThese}
+          onOnlyTheseChange={setOnlyThese}
+        />
       </section>
 
       <section className="card flex flex-col gap-3">
@@ -415,10 +263,15 @@ function ProfileForm({ profile, busy, onSave }: FormProps) {
       </section>
 
       <div className="flex flex-wrap gap-2.5">
-        <button type="button" className="btn" disabled={busy} onClick={() => save(false)}>
+        <button type="button" className="btn" disabled={saveDisabled} onClick={() => save(false)}>
           Save
         </button>
-        <button type="button" className="btn btn-primary" disabled={busy} onClick={() => save(true)}>
+        <button
+          type="button"
+          className="btn btn-primary"
+          disabled={saveDisabled}
+          onClick={() => save(true)}
+        >
           {busy ? "Working…" : "Save and run search"}
         </button>
       </div>

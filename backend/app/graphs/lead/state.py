@@ -13,6 +13,7 @@ class LeadState(TypedDict, total=False):
     fetched: list[JobDraft]
     source_report: list[dict[str, Any]]
     clean_jobs: list[JobDraft]
+    dropped: dict[str, int]
     stored: list[StoredJob]
     candidates: list[StoredJob]
     scored_count: int

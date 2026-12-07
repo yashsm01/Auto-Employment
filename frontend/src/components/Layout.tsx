@@ -48,6 +48,9 @@ export default function Layout() {
             <span className="rounded-full bg-navy-light px-2 text-xs text-white">{count}</span>
           )}
         </NavLink>
+        <NavLink to="/jobs" className={linkClass}>
+          Jobs
+        </NavLink>
         <NavLink to="/builder" className={linkClass}>
           Resume builder
         </NavLink>

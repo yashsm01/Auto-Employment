@@ -1,8 +1,10 @@
+import { useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { Pipeline as PipelineData } from "../api/pipeline";
 import { describeRun } from "../api/runs";
 import { ErrorNotice, ExampleTag, InfoNotice, SuccessNotice } from "../components/Notice";
+import SearchCheck from "../components/SearchCheck";
 import { usePipeline, useRunSearch } from "../hooks/usePipeline";
 
 const lastRunFormat = new Intl.DateTimeFormat("en-NZ", { dateStyle: "medium", timeStyle: "short" });
@@ -40,6 +42,14 @@ function SourcesCard({ rows }: { rows: SourceRow[] }) {
 export default function Pipeline() {
   const { data, error, isPending } = usePipeline();
   const run = useRunSearch();
+  const [checking, setChecking] = useState(false);
+  const [savedMessage, setSavedMessage] = useState<string>();
+
+  const startSearch = (note?: string) => {
+    setChecking(false);
+    setSavedMessage(note);
+    run.mutate();
+  };
 
   if (isPending) return <p className="text-muted">Loading your pipeline…</p>;
   if (error) return <ErrorNotice message={error.message} />;
@@ -73,12 +83,21 @@ export default function Pipeline() {
           type="button"
           className="btn btn-primary"
           disabled={run.isPending}
-          onClick={() => run.mutate()}
+          onClick={() => setChecking(true)}
         >
           {run.isPending ? "Searching…" : "Run search now"}
         </button>
       </header>
 
+      {checking && (
+        <SearchCheck
+          onClose={() => setChecking(false)}
+          onSearch={startSearch}
+          searching={run.isPending}
+        />
+      )}
+
+      {savedMessage && <SuccessNotice message={savedMessage} />}
       {outcome.summary && <SuccessNotice message={outcome.summary} />}
       {outcome.info && (
         <InfoNotice message={outcome.info}>

@@ -6,7 +6,7 @@
 This page tracks progress: what is being built now, what was decided, and where each document is.
 Update it whenever a decision is made or a stage finishes.
 
-Last updated: 2026-12-06
+Last updated: 2026-12-07
 
 ## In progress: rebuild the AI parts as proper LangGraph agents
 
@@ -24,8 +24,76 @@ is meant to be used (https://www.langchain.com/langgraph). The community LangGra
 | Choose how to build it | Done: option 1, full LangGraph with saved progress (agreed with the plan) |
 | Research: LangGraph 1.x best practice | Done 2026-12-06, see the research report below |
 | Design document | Done 2026-12-06 |
-| Implementation plan | Parts 1 and 2 done 2026-12-06. Parts 3–5 are each planned after the part before is built |
-| Build | Part 1 and "Choose which CV the app uses" (below) built, reviewed and committed in `8a5b513`. Part 2, the Agents page, built and reviewed 2026-12-06, waiting for your commit. Next: plan part 3 (Job Finder and Prep) |
+| Implementation plan | Parts 1 and 2 done 2026-12-06. Part 3 (Job Finder and Prep) written 2026-12-07, waiting for your review. Parts 4–5 are each planned after the part before is built |
+| Build | Part 1 and "Choose which CV the app uses" (below) committed in `8a5b513`. Part 2, the Agents page, committed in `e20b48f`. Places, the search check and the Jobs page (added 2026-12-07, see below) built 2026-12-07, not committed yet. Next: making every page clear and easy to use. Then part 3, Job Finder and Prep |
+
+## Added 2026-12-07, before part 3: places, the search check, the Jobs page and easier pages
+
+**Why.**
+- You want to be sure Job Finder finds every option.
+- You asked for a search to ask first or use the saved settings, for proper region selection, and for
+  the pages to be easier to use.
+
+**Decided (2026-12-07):**
+- **"Run search now" shows the saved search settings first.** You search with them, or change them in the
+  same panel. Changes are saved, so the 7am search uses them too. The 7am search does not ask.
+- **The Jobs page lists every stored job**, including the ones turned down, with "Shortlist anyway".
+- **The easier-pages work covers** Profile (CV and search settings), Pipeline, Shortlist, Settings, Agents
+  and Activity. It gets its own design with mockups first.
+- **Job Finder's extra searches (part 3)** use Google Maps and Trade Me.
+
+**Found (2026-12-07):**
+- **Places only matched exact words.** Timaru did not count as Canterbury, Albany did not count as Auckland,
+  and Lower Hutt did not count as Wellington.
+- **"Remote NZ" let in remote jobs from anywhere.**
+- **113 of the 185 stored jobs are outside New Zealand** (job alerts from India, stored in November). Four
+  of them were open at design time, and so was one bare "Remote" job.
+- **Checked after the build (2026-12-07):** none of them is open any more. No job is "found" or
+  "shortlisted" now (172 closed, 13 further on: approved 2, ready 2, sent 2, followed up 4, replied 3). So
+  the one-time clean-up had nothing to close: its dry run listed 0 jobs, and `--apply` was not run.
+
+| Step | Status |
+|------|--------|
+| Design: places and the search check | Approved 2026-12-07 |
+| Design: the Jobs page | Approved 2026-12-07 |
+| Design: easier pages | Next. It also picks up the small Jobs page and search-check points listed below |
+| Plan | Done 2026-12-07: `docs/superpowers/plans/2026-12-07-places-search-check-and-jobs-page.md` (9 tasks). Part 3's plan updated to use your ticked places for its Google Maps searches |
+| Build | Done 2026-12-07, not committed. All 9 tasks built with a review after each, then one review of the whole change and one round of fixes. Tests: backend 1269 passed (plus the 10 known date-dependent failures), frontend 255 passed |
+| One-time clean-up | Done 2026-12-07 on the real database: nothing to close (see "Checked after the build") |
+
+**What was built:**
+- **Places.** A map of New Zealand's 16 regions and their towns. Timaru counts as Canterbury, Albany as
+  Auckland, Lower Hutt as Wellington. A job must be in New Zealand and in your places. "Remote NZ" means
+  remote jobs in New Zealand only.
+- **The place picker on Profile.** "All of New Zealand" or "Only these places", with regions, towns,
+  "Remote jobs in New Zealand" and typed places. Your saved places (including old ones such as
+  "Christchurch", "Wellington", "Remote NZ", "Manawatū") show in it correctly.
+- **Searches use the places you tick**, never every town in a region, so Google Maps limits are not used
+  up faster.
+- **"Run search now" asks first.** It shows what the search will use (CV, search words, places, filters,
+  where it looks). You search with these, or change and save them; the 7am search uses the saved settings.
+- **Activity** shows what each search read and dropped, e.g. "Read 132 jobs: 130 already seen, 2 outside
+  your places."
+- **The Jobs page** (`/jobs`, after Shortlist in the menu): every job found, with status tabs and counts,
+  filters, pages of 25, the reason each one was turned down, and "Shortlist anyway". A job you shortlist
+  anyway stays shortlisted when you later change your places.
+- **A one-time command** `python -m app.workers.close_outside_places [--apply]` (run from `backend/`).
+
+**Decided while building (change any you disagree with):**
+- "No jobs found yet" shows only when there are no jobs at all and no filters are set. With filters that
+  match nothing, the page says "No jobs match these filters".
+- A job with nothing turned down yet says "Found, not shortlisted yet".
+- Google Maps employer addresses are not checked against New Zealand when you have places chosen (Maps
+  only lists NZ businesses).
+- A bare "Remote" job from Gmail alerts or a company board counts as outside New Zealand, even with
+  "Remote jobs in New Zealand" ticked, because it could be anywhere.
+- The search plan summary may create your settings row if it is missing. It never starts a search or
+  uses a Google Maps search.
+
+**Left for the easier-pages work:** on the Jobs page, a loading sign while filters change, "Shortlisted"
+shown twice on a row just shortlisted, and a hand-typed score above 100 staying in the box; in the search
+check, a plain message and a visible limit of 20 search words (today more than 20 shows the server's
+wording).
 
 ## Built: choose which CV the app uses (before part 2)
 
@@ -67,7 +135,11 @@ and losing its edits.
   - They keep the same timetable as today: the search at 7am, then every 15 minutes, and the summary at 6pm.
   - Each agent saves its progress as it goes, so an error or a restart does not throw away finished work.
 - **The AI chooses the next step in three places only, each with a hard limit:**
-  - **Job Finder:** when fewer than 3 jobs make the shortlist, the AI suggests new searches. At most 2 extra rounds, using the allowed sources only (Trade Me, employer websites, Gmail alerts; never SEEK, LinkedIn or Indeed).
+  - **Job Finder:** when fewer than 3 jobs make the shortlist, the AI suggests new searches. At most 2 extra rounds; never SEEK, LinkedIn or Indeed.
+    - Decided 2026-12-07: the AI's searches run on **Google Maps** (kinds of employer, then their websites
+      are read for job ads, within your daily Maps limit) and on **Trade Me** (job phrases, once Trade Me
+      is connected). Gmail alerts and employer websites are read in full once per run, so new search
+      words cannot change them.
   - **Outreach contacts:** the AI chooses which pages on the employer's own website to read to find the HR or hiring contact. At most 4 pages. Only published contacts are kept, never guessed ones.
   - **Prep research:** today's research loop is rebuilt as a proper graph loop. At most 3 steps, within the monthly budget.
 - **Code decides everything else, and the AI only writes text:**
@@ -110,22 +182,22 @@ and losing its edits.
 | Design | `docs/superpowers/specs/2026-12-06-langgraph-agents-design.md` |
 | Plan, part 1 | `docs/superpowers/plans/2026-12-06-agents-part-1-foundation.md` |
 | Plan, part 2: the Agents page | `docs/superpowers/plans/2026-12-06-agents-part-2-page.md` |
+| Plan, part 3: Job Finder and Prep as agents | `docs/superpowers/plans/2026-12-07-agents-part-3-job-finder-prep.md` |
+| Design: the Jobs page (every job found, filters, pages) | `docs/superpowers/specs/2026-12-07-jobs-list-design.md` |
+| Design: places and the search check | `docs/superpowers/specs/2026-12-07-search-check-and-places-design.md` (mockup: `search-check-and-regions.html` in `.superpowers/brainstorm/`, not committed) |
 | Design: choose which CV the app uses | `docs/superpowers/specs/2026-12-06-choose-cv-design.md` |
 
 ## Waiting on you
 
-**For agents part 1 and "Choose which CV":**
-1. Run the new migrations on your database, from `backend/`: `.venv/Scripts/python -m app.db.migrate`.
-   It applies `0013_agents.sql` and `0014_current_cv.sql`. Your CVs keep working straight away: until
-   you choose one, the newest is used.
-2. Your port-8000 backend runs on system Python, which does not have `langgraph-checkpoint-postgres`.
-   Restart it from the venv (`.venv\Scripts\python -m uvicorn app.main:app --reload --port 8000`)
-   or install the package there yourself. Until then, tailoring CVs will fail on that backend.
+**For the work added on 2026-12-07 and agents part 3:**
+1. Commit the places, search check and Jobs page work (built 2026-12-07, not committed). The backend
+   on port 8000 needs a restart (from the venv) to pick up the new routes.
+2. Look over "Decided while building" above and change anything you disagree with.
+3. Review the part 3 plan (`docs/superpowers/plans/2026-12-07-agents-part-3-job-finder-prep.md`). It
+   starts after the easier-pages work. Its Google Maps place rule is already updated.
 
-**For agents part 2 (the Agents page):**
-3. No migration this time. Restart the backend from the venv (as in step 2) so it has `GET /agents`,
-   then open **Agents** in the menu, after Pipeline.
-4. Commit part 2 when you are happy with it.
+Done (2026-12-07): migrations `0013_agents.sql` and `0014_current_cv.sql` are on the database
+(checked), the backend runs from the venv, and part 2 is committed in `e20b48f`.
 
 **From earlier work:**
 - Add `WHATSAPP_SERVICE_TOKEN` to `backend/.env`, if not done yet. Then start the WhatsApp service
@@ -134,7 +206,7 @@ and losing its edits.
 
 ## Done recently
 
-- **Agents part 2: the Agents page, read-only (2026-12-06, not committed yet).**
+- **Agents part 2: the Agents page, read-only (2026-12-06, committed in `e20b48f`).**
   - `GET /agents`: the five agents in workflow order (Job Finder, Resume, Outreach, Follow-up, Prep),
     each with its planned steps and its latest run (status, times, a one-line summary, the job, the
     step log). Also the timetable. No database change.

@@ -1,10 +1,15 @@
+from datetime import timedelta
+
 import pytest
 
 from app.core.errors import Conflict, ProviderError
 from app.graphs.lead.deps import LeadDeps
 from app.graphs.runner import run_graph
+from app.repositories import companies_repo, jobs_repo
 from app.schemas.job import JobDraft, ScoreResult
-from tests.factories import NOW, make_job
+from app.services import lead_service
+from app.services.lead_service import DROP_KEYS
+from tests.factories import NOW, make_job, make_prefs
 
 pytestmark = pytest.mark.postgres
 
@@ -166,3 +171,45 @@ def test_a_stale_running_row_does_not_block_new_runs(conn):
     result = run_graph("lead", {"profile_id": PROFILE_ID}, _deps(conn, FixedSource([])))
 
     assert result.status == "ok"
+
+
+def test_clean_counts_why_each_job_was_dropped(conn):
+    stored = make_job(external_id="stored", company="Stored Co")
+    stored_company = companies_repo.upsert_from_job(conn, stored)
+    jobs_repo.insert(conn, stored, stored_company, lead_service.job_hash(stored))
+    conn.commit()
+    jobs = [
+        make_job(external_id="closed", company="Closed Co", closes_at=NOW - timedelta(minutes=1)),
+        make_job(external_id="senior", title="Senior Python Developer", company="Senior Co"),
+        make_job(external_id="low", company="Low Pay Co", salary_max=50000),
+        make_job(external_id="goa", source="gmail", company="Goa Co",
+                 location="Goa, India", region=""),
+        make_job(external_id="dud", source="trademe", company="Dunedin Co",
+                 location="Dunedin, Otago", region="Otago"),
+        make_job(external_id="new", company="New Co"),
+        make_job(external_id="copy", source="serpapi", company="New Co"),
+        stored,
+    ]
+
+    result = lead_service.clean(
+        conn, jobs, make_prefs(regions=["Auckland"], salary_min=60000), NOW
+    )
+
+    assert [job.external_id for job in result.jobs] == ["new"]
+    assert result.dropped == {
+        "already_seen": 1, "repeat": 1, "closed": 1, "avoided_title": 1,
+        "low_pay": 1, "outside_nz": 1, "wrong_region": 1,
+    }
+    assert list(result.dropped) == list(DROP_KEYS)
+
+
+def test_run_reports_what_it_dropped(conn):
+    senior = make_job(external_id="senior", title="Senior Python Developer", company="Senior Co")
+
+    result = run_graph(
+        "lead", {"profile_id": PROFILE_ID}, _deps(conn, FixedSource([_good_job(), senior]))
+    )
+
+    assert result.status == "ok"
+    assert list(result.output["dropped"]) == list(DROP_KEYS)
+    assert result.output["dropped"]["avoided_title"] > 0

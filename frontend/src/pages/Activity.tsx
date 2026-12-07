@@ -53,6 +53,27 @@ function plural(count: number, one: string, many: string) {
   return `${count} ${count === 1 ? one : many}`;
 }
 
+// The drop counts in the order the search reports them.
+const DROP_PHRASES: [string, (count: number) => string][] = [
+  ["already_seen", (n) => `${n} already seen`],
+  ["repeat", (n) => (n === 1 ? "1 repeat" : `${n} repeats`)],
+  ["closed", (n) => `${n} past their closing date`],
+  ["avoided_title", (n) => `${n} with a title you avoid`],
+  ["low_pay", (n) => `${n} paying too little`],
+  ["outside_nz", (n) => `${n} outside New Zealand`],
+  ["wrong_region", (n) => `${n} outside your places`],
+];
+
+export function searchReadLine(item: ActivityItem): string | null {
+  if (item.fetched == null) return null;
+  const read = `Read ${plural(item.fetched, "job", "jobs")}`;
+  const parts = DROP_PHRASES.flatMap(([key, phrase]) => {
+    const count = item.dropped?.[key] ?? 0;
+    return count > 0 ? [phrase(count)] : [];
+  });
+  return parts.length > 0 ? `${read}: ${parts.join(", ")}.` : `${read}.`;
+}
+
 function statusLabel(item: ActivityItem): string {
   switch (item.kind) {
     case "email":
@@ -198,8 +219,10 @@ function Detail({ children }: { children: ReactNode }) {
 }
 
 function SearchSources({ item }: { item: ActivityItem }) {
+  const readLine = searchReadLine(item);
   return (
     <>
+      {readLine && <span className="text-sm">{readLine}</span>}
       {(item.sources ?? []).length > 0 && (
         <ul className="m-0 flex list-none flex-col gap-1 p-0 text-sm">
           {(item.sources ?? []).map((source) => (

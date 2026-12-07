@@ -26,6 +26,7 @@ from app.schemas.activity import (
     WaitingJob,
 )
 from app.services.application_service import source_label
+from app.services.lead_service import DROP_KEYS
 
 MAX_ITEMS = activity_repo.ROW_LIMIT
 _BOUNCE_PREFIX = "Bounced:"
@@ -179,12 +180,20 @@ def _search_item(row: dict[str, Any]) -> ActivityItem:
         for source in (raw_sources if isinstance(raw_sources, list) else [])
         if isinstance(source, dict)
     ]
+    raw_dropped = output.get("dropped")
+    dropped: dict[str, int] = {}
+    for key in DROP_KEYS if isinstance(raw_dropped, dict) else ():
+        count = _count(raw_dropped.get(key))
+        if count is not None:
+            dropped[key] = count
     return ActivityItem(
         kind="search",
         at=row["at"],
         status=row["status"],
         sources=sources,
         shortlisted=_count(output.get("shortlisted")),
+        fetched=_count(output.get("fetched")),
+        dropped=dropped,
         error=row["error"],
     )
 

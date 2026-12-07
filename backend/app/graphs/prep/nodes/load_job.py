@@ -3,6 +3,7 @@ from typing import Any
 
 from langchain_core.runnables import RunnableConfig
 
+from app.core.nz_places import origin_town
 from app.graphs.prep.deps import get_deps
 from app.graphs.prep.state import PrepState
 from app.repositories import prep_repo
@@ -65,7 +66,7 @@ def run(state: PrepState, config: RunnableConfig) -> PrepState:
         "employer": context["job"].company,
         "website": extras["website"],
         "address": extras["address"],
-        "origin": regions[0] if regions else None,
+        "origin": origin_town(regions),
         "extra": pack["extra"] if pack else None,
         "raw_text": context["raw_text"],
         "contact": context["ai_contact"],

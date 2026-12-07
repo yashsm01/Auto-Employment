@@ -19,6 +19,8 @@ job-autopilot/
 │   │   │   ├── config.py        # pydantic-settings, reads .env
 │   │   │   ├── logging.py       # JSON logs with run_id
 │   │   │   ├── errors.py        # AppError, ProviderError, NotFound
+│   │   │   ├── nz_region_data.py  # the 16 NZ regions and their towns (data only)
+│   │   │   ├── nz_places.py     # reads place names: locate, read_pick, is_nz_location
 │   │   │   └── deps.py          # FastAPI dependencies (db, current profile)
 │   │   │
 │   │   ├── db/
@@ -26,7 +28,7 @@ job-autopilot/
 │   │   │
 │   │   ├── schemas/             # Pydantic models = API + domain shapes
 │   │   │   ├── job.py  company.py  contact.py  application.py
-│   │   │   ├── resume.py  outbox.py  call.py  settings.py
+│   │   │   ├── resume.py  search_plan.py  jobs_list.py  outbox.py  call.py  settings.py
 │   │   │
 │   │   ├── repositories/        # ONLY database reads/writes, one file per table group
 │   │   │   ├── jobs_repo.py  companies_repo.py  applications_repo.py
@@ -43,6 +45,7 @@ job-autopilot/
 │   │   │
 │   │   ├── services/            # business rules. Call repositories + providers.
 │   │   │   ├── lead_service.py  enrich_service.py  resume_service.py  matching_service.py
+│   │   │   ├── search_plan_service.py  # the search plan shown before a search (reads only)
 │   │   │   ├── outreach_service.py  settings_service.py
 │   │   │
 │   │   ├── chains/              # LLM chains. Prompt + model + output parser.
@@ -77,7 +80,8 @@ job-autopilot/
 │   │       ├── contacts_job.py  # looks up an employer's contact details after it is saved
 │   │       ├── outbox_job.py    # every 15 min: notice replies, queue follow-ups, send within daily limit
 │   │       ├── prep_job.py      # runs queued deep searches one at a time
-│   │       └── tailor_job.py    # tailors approved jobs one at a time
+│   │       ├── tailor_job.py    # tailors approved jobs one at a time
+│   │       └── close_outside_places.py  # one-time clean-up: list open jobs outside NZ or your places; --apply closes them
 │   │
 │   └── tests/
 │       ├── unit/                # mirrors app/: test_nodes/, test_chains/, test_services/
@@ -91,10 +95,11 @@ job-autopilot/
 │   │   ├── types/               # generated from FastAPI OpenAPI (npm run gen:types)
 │   │   ├── pages/
 │   │   │   ├── Pipeline.tsx     # board: found → replied
+│   │   │   ├── Jobs.tsx         # every job found, with filters, pages and "Shortlist anyway"
 │   │   │   ├── JobDetail.tsx    # job + employer profile + resume + timeline
 │   │   │   ├── Approvals.tsx
 │   │   │   └── settings/        # AiProviders.tsx CallAgent.tsx DataSources.tsx
-│   │   ├── components/          # Card, StatusPill, SourceBadge, Timeline, MapPin
+│   │   ├── components/          # Card, StatusPill, SourceBadge, Timeline, MapPin, PlacePicker, SearchSettingsForm, SearchCheck
 │   │   └── hooks/               # useJobs, useApplication (TanStack Query)
 │   └── package.json
 │

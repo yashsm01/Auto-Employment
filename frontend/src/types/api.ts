@@ -55,6 +55,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/applications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Jobs */
+        get: operations["list_jobs_applications_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/applications/{application_id}": {
         parameters: {
             query?: never;
@@ -66,6 +83,23 @@ export interface paths {
         get: operations["get_application_applications__application_id__get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/applications/{application_id}/shortlist": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Shortlist Anyway */
+        post: operations["shortlist_anyway_applications__application_id__shortlist_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -100,6 +134,40 @@ export interface paths {
         get: operations["get_profile_profile_get"];
         /** Save Profile */
         put: operations["save_profile_profile_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/profile/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Save Search */
+        put: operations["save_search_profile_search_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/profile/places": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Places */
+        get: operations["list_places_profile_places_get"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -698,6 +766,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/runs/lead/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lead Plan */
+        get: operations["lead_plan_runs_lead_plan_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/runs/lead": {
         parameters: {
             query?: never;
@@ -886,6 +971,12 @@ export interface components {
             sources?: components["schemas"]["SearchSource"][];
             /** Shortlisted */
             shortlisted?: number | null;
+            /** Fetched */
+            fetched?: number | null;
+            /** Dropped */
+            dropped?: {
+                [key: string]: number;
+            };
         };
         /** ActivitySummary */
         ActivitySummary: {
@@ -1518,6 +1609,13 @@ export interface components {
              */
             status: "matched" | "gap" | "check";
         };
+        /** FilterOption */
+        FilterOption: {
+            /** Value */
+            value: string;
+            /** Label */
+            label: string;
+        };
         /**
          * FollowUpSettings
          * @description auto: follow-ups go out on their own. ask: each one waits as a draft for Send or Skip.
@@ -1534,6 +1632,60 @@ export interface components {
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /** JobList */
+        JobList: {
+            /** Items */
+            items: components["schemas"]["JobRow"][];
+            /** Total */
+            total: number;
+            /** Page */
+            page: number;
+            /** Page Size */
+            page_size: number;
+            counts: components["schemas"]["StatusCounts"];
+            /** Sources */
+            sources: components["schemas"]["FilterOption"][];
+            /** Towns */
+            towns: string[];
+        };
+        /** JobRow */
+        JobRow: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Title */
+            title: string;
+            /** Company */
+            company: string;
+            /** Town */
+            town: string;
+            /** Score */
+            score: number | null;
+            /** Source */
+            source: string;
+            /** Source Label */
+            source_label: string;
+            /** Url */
+            url: string | null;
+            /**
+             * Found At
+             * Format: date-time
+             */
+            found_at: string;
+            /**
+             * Group
+             * @enum {string}
+             */
+            group: "in_play" | "shortlisted" | "turned_down" | "skipped" | "closed_after_applying";
+            /** Status */
+            status: string;
+            /** Reason */
+            reason: string;
+            /** Can Shortlist */
+            can_shortlist: boolean;
         };
         /**
          * MasterCV
@@ -1724,6 +1876,55 @@ export interface components {
             ready_to_send: number;
             /** Replies This Week */
             replies_this_week: number;
+        };
+        /**
+         * PlaceAlias
+         * @description Another name the map knows a place by, and the picker town it means (None: the region).
+         */
+        PlaceAlias: {
+            /** Name */
+            name: string;
+            /** Town */
+            town: string | null;
+        };
+        /**
+         * PlaceRegion
+         * @description One region in the place picker. Towns are the names the user can tick.
+         */
+        PlaceRegion: {
+            /** Name */
+            name: string;
+            /**
+             * Island
+             * @enum {string}
+             */
+            island: "North" | "South";
+            /** Towns */
+            towns: string[];
+            /** Hint */
+            hint: string;
+            /** Aliases */
+            aliases: components["schemas"]["PlaceAlias"][];
+        };
+        /**
+         * PlanSource
+         * @description One place a search looks, and whether it is ready to be searched.
+         */
+        PlanSource: {
+            /**
+             * Key
+             * @enum {string}
+             */
+            key: "boards" | "trademe" | "gmail" | "employer_sites" | "maps" | "examples";
+            /** Label */
+            label: string;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "ready" | "not_connected" | "off";
+            /** Detail */
+            detail?: string | null;
         };
         /** PrepPack */
         PrepPack: {
@@ -2011,6 +2212,51 @@ export interface components {
             /** Items */
             items: components["schemas"]["SavedEmployer"][];
         };
+        /**
+         * SearchPlan
+         * @description What a search would use, shown before it runs. Nothing is searched to build it.
+         */
+        SearchPlan: {
+            /** Cv Name */
+            cv_name: string;
+            /** Search Words */
+            search_words: string[];
+            /**
+             * Words From
+             * @enum {string}
+             */
+            words_from: "saved" | "cv";
+            /** Place Labels */
+            place_labels: string[];
+            /** Salary Min */
+            salary_min: number | null;
+            /** Avoid Keywords */
+            avoid_keywords: string[];
+            /** Shortlist Threshold */
+            shortlist_threshold: number;
+            /** Sources */
+            sources: components["schemas"]["PlanSource"][];
+            /** Problems */
+            problems: string[];
+        };
+        /**
+         * SearchSettingsUpdate
+         * @description The settings a search uses. Saving them leaves the CV as it is.
+         */
+        SearchSettingsUpdate: {
+            /** Search Queries */
+            search_queries: string[];
+            /** Regions */
+            regions: string[];
+            /** Work Rights */
+            work_rights: ("citizen" | "resident" | "open_visa" | "needs_sponsorship") | null;
+            /** Salary Min */
+            salary_min: number | null;
+            /** Avoid Keywords */
+            avoid_keywords: string[];
+            /** Shortlist Threshold */
+            shortlist_threshold: number;
+        };
         /** SearchSource */
         SearchSource: {
             /** Source */
@@ -2031,6 +2277,19 @@ export interface components {
         Shortlist: {
             /** Items */
             items: components["schemas"]["ShortlistItem"][];
+        };
+        /** ShortlistAnyway */
+        ShortlistAnyway: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Status
+             * @constant
+             */
+            status: "shortlisted";
         };
         /** ShortlistItem */
         ShortlistItem: {
@@ -2133,6 +2392,21 @@ export interface components {
             source_ids?: string[];
             /** Quote */
             quote?: string | null;
+        };
+        /** StatusCounts */
+        StatusCounts: {
+            /** All */
+            all: number;
+            /** In Play */
+            in_play: number;
+            /** Shortlisted */
+            shortlisted: number;
+            /** Turned Down */
+            turned_down: number;
+            /** Skipped */
+            skipped: number;
+            /** Closed After Applying */
+            closed_after_applying: number;
         };
         /** StatusResponse */
         StatusResponse: {
@@ -2478,6 +2752,46 @@ export interface operations {
             };
         };
     };
+    list_jobs_applications_get: {
+        parameters: {
+            query?: {
+                status?: "all" | "in_play" | "shortlisted" | "turned_down" | "skipped" | "closed_after_applying";
+                min_score?: number | null;
+                max_score?: number | null;
+                source?: string | null;
+                town?: string | null;
+                found_within_days?: ("7" | "30") | null;
+                q?: string | null;
+                sort?: "newest" | "score";
+                page?: number;
+                page_size?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobList"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_application_applications__application_id__get: {
         parameters: {
             query?: never;
@@ -2496,6 +2810,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApplicationDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    shortlist_anyway_applications__application_id__shortlist_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                application_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShortlistAnyway"];
                 };
             };
             /** @description Validation Error */
@@ -2593,6 +2938,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_search_profile_search_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SearchSettingsUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProfileView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_places_profile_places_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlaceRegion"][];
                 };
             };
         };
@@ -3765,6 +4163,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    lead_plan_runs_lead_plan_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SearchPlan"];
                 };
             };
         };

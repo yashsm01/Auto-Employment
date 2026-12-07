@@ -48,6 +48,7 @@ def _summarise(state: LeadState) -> dict[str, Any]:
         "employers_researched": state.get("employers_researched", 0),
         "errors": state.get("errors", []),
         "sources": state.get("source_report", []),
+        "dropped": state.get("dropped", {}),
     }
 
 
